@@ -53,7 +53,7 @@ npx deepagents-acp \
 | ---------------------- | ----- | ------------------------------------------------- |
 | `--name <name>`        | `-n`  | Agent name (default: "deepagents")                |
 | `--description <desc>` | `-d`  | Agent description                                 |
-| `--model <model>`      | `-m`  | LLM model (default: "claude-sonnet-5-5")          |
+| `--model <model>`      | `-m`  | LLM model (default: "claude-sonnet-4-6")          |
 | `--workspace <path>`   | `-w`  | Workspace root directory (default: cwd)           |
 | `--skills <paths>`     | `-s`  | Comma-separated skill paths                       |
 | `--memory <paths>`     |       | Comma-separated AGENTS.md paths                   |
