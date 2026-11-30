@@ -166,7 +166,7 @@ describe("createFilesystemMiddleware with effective permissions", () => {
         file_path: "/secrets/key.txt",
       }),
     ).resolves.toBeDefined();
-    expect(backend.read).toHaveBeenCalledWith("/secrets/key.txt", 0, 100);
+    expect(backend.read).toHaveBeenCalledWith("/secrets/key.txt", 0, 1000);
   });
 
   it("subagent-specific deny rule blocks paths the parent allows", async () => {

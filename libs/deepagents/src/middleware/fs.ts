@@ -184,7 +184,7 @@ export const NUM_CHARS_PER_TOKEN = 4;
  * Default values for read_file tool pagination (in lines).
  */
 export const DEFAULT_READ_LINE_OFFSET = 0;
-export const DEFAULT_READ_LINE_LIMIT = 100;
+export const DEFAULT_READ_LINE_LIMIT = 1000;
 
 /**
  * Maximum size for binary (non-text) files read via read_file, in bytes.

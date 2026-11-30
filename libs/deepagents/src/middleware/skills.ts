@@ -93,7 +93,6 @@ import { filesValue } from "../values.js";
 import { adaptBackendProtocol } from "../backends/utils.js";
 import { ConfigurationError } from "../errors.js";
 import { getModelProvider } from "../utils.js";
-import { DEFAULT_READ_LINE_LIMIT } from "./fs.js";
 // Security: Maximum size for SKILL.md files to prevent DoS attacks (10MB)
 export const MAX_SKILL_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -416,7 +415,7 @@ const SKILLS_SYSTEM_PROMPT = context`
 
   1. **Recognize when a skill applies**: Check if the user's task matches any skill's description
   2. **Read the skill's full instructions**: Use \`read_file\` on the path shown in the skill list above.
-     Pass \`limit=${DEFAULT_SKILL_READ_LINE_LIMIT}\` since the default of ${DEFAULT_READ_LINE_LIMIT} lines is too small for most skill files.
+     Read the entire file, continuing with \`offset\`/\`limit\` if the result is truncated.
   3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples
   4. **Access supporting files**: Skills may include scripts, configs, or reference docs - use absolute paths
 
