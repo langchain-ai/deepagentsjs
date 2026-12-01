@@ -39,7 +39,7 @@
     "url": "https://github.com/langchain-ai/deepagentsjs/issues"
   },
   "devDependencies": {
-    "@changesets/changelog-github": "^1.0.0",
+    "@changesets/changelog-github": "^2.0.0",
     "@changesets/cli": "^3.0.1",
     "@tsconfig/recommended": "^1.0.13",
     "dotenv": "^18.0.4",
