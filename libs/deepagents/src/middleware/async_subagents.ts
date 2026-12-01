@@ -383,6 +383,36 @@ function needsLatestRun(run: Run, thread: Thread | null): boolean {
   );
 }
 
+/** Read only the thread fields needed, falling back for hidden threads or older servers. */
+async function readThread(
+  client: Client,
+  threadId: string,
+  select: Array<"thread_id" | "status" | "interrupts">,
+  includeLastMessage = false,
+  signal?: AbortSignal,
+): Promise<Thread> {
+  const [thread] = await client.threads.search({
+    ids: [threadId],
+    limit: 1,
+    select,
+    ...(includeLastMessage
+      ? { extract: { last_message: "values.messages[-1]" } }
+      : {}),
+    signal,
+  });
+  if (!thread) return client.threads.get(threadId, { signal });
+  if (!includeLastMessage) return thread;
+  const extracted = z
+    .record(z.string(), z.unknown())
+    .safeParse(thread.extracted);
+  if (!extracted.success) return client.threads.get(threadId, { signal });
+  const lastMessage = extracted.data.last_message;
+  return {
+    ...thread,
+    values: { messages: lastMessage == null ? [] : [lastMessage] },
+  };
+}
+
 /**
  * Fetch a task's latest run and, when that run finished, its thread (else `null`).
  *
@@ -404,7 +434,13 @@ async function observeTaskRun(
     run = latest ?? run;
   }
   if (run.status !== "success") return [run, null];
-  const thread = await client.threads.get(task.threadId, { signal });
+  const thread = await readThread(
+    client,
+    task.threadId,
+    ["thread_id", "status", "interrupts"],
+    true,
+    signal,
+  );
   if (needsLatestRun(run, thread)) {
     const [latest] = await client.runs.list(task.threadId, {
       limit: 1,
@@ -1196,7 +1232,10 @@ async function awakeParent(
   // The parent runs on this deployment, so use the address the Agent Server gave this run.
   const client = new Client();
   try {
-    const thread = await client.threads.get(parentThreadId);
+    const thread = await readThread(client, parentThreadId, [
+      "thread_id",
+      "status",
+    ]);
     if (!DELIVERABLE_THREAD_STATUSES.has(thread.status)) return;
     await client.runs.create(parentThreadId, assistantId, {
       input: { messages: [notificationMessage(update)] },
