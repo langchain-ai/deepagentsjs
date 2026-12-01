@@ -1418,7 +1418,7 @@ describe("createFilesystemMiddleware", () => {
       const result = await readFileTool!.invoke({ file_path: "/large.txt" });
 
       expect((result as any)[0].text).toContain(
-        "@@ lines 1-100 of 1450 | next offset 100 @@",
+        "@@ lines 1-1000 of 1450 | next offset 1000 @@",
       );
     });
 
