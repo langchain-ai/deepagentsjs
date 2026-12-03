@@ -745,7 +745,11 @@ describe("Filesystem Middleware Integration Tests", () => {
       const config = { configurable: { thread_id: crypto.randomUUID() } };
       const response = await agent.invoke(
         {
-          messages: [new HumanMessage("Write 'new content' to /existing.txt")],
+          messages: [
+            new HumanMessage(
+              "Use the write_file tool to overwrite /existing.txt with 'new content'",
+            ),
+          ],
           files: {
             "/existing.txt": {
               content: ["Already exists"],
@@ -865,7 +869,9 @@ describe("Filesystem Middleware Integration Tests", () => {
       const response = await agent.invoke(
         {
           messages: [
-            new HumanMessage("Use glob to find all Python files in /memories"),
+            new HumanMessage(
+              "Use the glob tool with path '/memories' and pattern '**/*.py' to find all Python files",
+            ),
           ],
           files: {},
         } as any,
