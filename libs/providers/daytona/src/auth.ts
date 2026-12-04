@@ -115,20 +115,29 @@ export function getAuthApiUrl(options?: DaytonaSandboxOptions["auth"]): string {
 /**
  * Get authentication credentials for Daytona API.
  *
- * This function returns the credentials needed for the Daytona SDK.
+ * This function returns the credentials needed for the Daytona SDK. Only
+ * Daytona Cloud is supported: the Daytona SDK 2.x refuses custom API URLs.
  *
  * @param options - Optional authentication configuration from DaytonaSandboxOptions
  * @param target - Optional target region
  * @returns Complete authentication credentials
- * @throws {Error} If no API key is available
+ * @throws {Error} If no API key is available, or the API URL is not Daytona Cloud
  */
 export function getAuthCredentials(
   options?: DaytonaSandboxOptions["auth"],
   target?: string,
 ): DaytonaCredentials {
+  const apiUrl = getAuthApiUrl(options);
+  if (apiUrl.replace(/\/+$/, "") !== DEFAULT_API_URL) {
+    throw new Error(
+      `Custom Daytona API URLs are not supported (got ${apiUrl}). ` +
+        "The Daytona SDK 2.x only connects to Daytona Cloud; " +
+        "unset DAYTONA_API_URL or the `auth.apiUrl` option.",
+    );
+  }
   return {
     apiKey: getAuthApiKey(options),
-    apiUrl: getAuthApiUrl(options),
+    apiUrl,
     target: target ?? process.env.DAYTONA_TARGET,
   };
 }
