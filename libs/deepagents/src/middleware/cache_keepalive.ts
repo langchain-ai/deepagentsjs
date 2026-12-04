@@ -26,8 +26,8 @@ const DEFAULT_INTERVAL_MS = 240_000;
 /** Bounds the cost of a hung tool to a handful of cache reads. */
 const DEFAULT_MAX_PINGS = 6;
 
-/** Model calls whose tool calls never ran (rejected, interrupted) are dropped past this. */
-const MAX_TRACKED_CALLS = 64;
+/** How late a ping may be; later, the cache entry may have expired and a ping would rewrite it. */
+const LATE_GRACE_MS = 30_000;
 
 /** Trace tag on every ping, so pings can be filtered out of turn and call counts. */
 export const CACHE_KEEPALIVE_PING_TAG = "cache_keepalive";
@@ -59,6 +59,7 @@ interface PendingCall {
   request: ModelRequest;
   handler: ModelHandler;
   startedAt: number;
+  toolCallIds: Set<string>;
   activeTools: number;
   pings: number;
   stop: AbortController;
@@ -128,6 +129,14 @@ async function pingRequest(request: ModelRequest): Promise<ModelRequest> {
   };
 }
 
+/** The current thread's id, or `""` when the run has none. */
+function threadKey(runtime: unknown): string {
+  const configurable = (
+    runtime as { configurable?: { thread_id?: unknown } } | undefined
+  )?.configurable;
+  return String(configurable?.thread_id ?? "");
+}
+
 function toolCallIds(message: AIMessage): string[] {
   return (message.tool_calls ?? [])
     .map((call) => call.id)
@@ -157,9 +166,12 @@ function waitOrStop(ms: number, signal: AbortSignal): Promise<boolean> {
  * Pings start only for tool calls that follow an Anthropic model call, stop as
  * soon as the last of those tool calls finishes, and stop for good after
  * `maxPings` pings or the first ping error, so a hung tool costs at most
- * `maxPings` cache reads. Requests that use extended thinking with a token budget are never pinged,
- * since a ping would change the budget and miss the cache. Pings appear in
- * traces as model calls with one output token, tagged
+ * `maxPings` cache reads. Each thread keeps only its latest model call. A tool
+ * call that starts after that call's cache entry may have expired (for
+ * example, after a long human review) is not pinged, since a ping would only
+ * rewrite the cache. Requests that use extended thinking with a token budget
+ * are never pinged, since a ping would change the budget and miss the cache.
+ * Pings appear in traces as model calls with one output token, tagged
  * `cache_keepalive` and `nostream` so they never reach a `messages` stream.
  * Requests to other providers pass through untouched.
  *
@@ -196,18 +208,15 @@ export function anthropicCacheKeepaliveMiddleware(
     return false;
   };
 
-  const register = (response: AIMessage, call: PendingCall): void => {
-    for (const id of toolCallIds(response)) pending.set(id, call);
-    for (const oldest of pending.keys()) {
-      if (pending.size <= MAX_TRACKED_CALLS) break;
-      pending.delete(oldest);
-    }
-  };
+  /** Whether a ping now would be too late to refresh the cache entry. */
+  const late = (call: PendingCall): boolean =>
+    Date.now() > call.startedAt + interval + LATE_GRACE_MS;
 
   const pingLoop = async (call: PendingCall): Promise<void> => {
     while (call.pings < maxPings) {
       const delay = Math.max(call.startedAt + interval - Date.now(), 0);
       if (await waitOrStop(delay, call.stop.signal)) return;
+      if (late(call)) return;
       call.startedAt = Date.now();
       call.pings += 1;
       try {
@@ -235,23 +244,37 @@ export function anthropicCacheKeepaliveMiddleware(
         AIMessage.isInstance(response) &&
         (await pingable(request as ModelRequest))
       ) {
-        register(response, {
-          request: request as ModelRequest,
-          handler: handler as ModelHandler,
-          startedAt,
-          activeTools: 0,
-          pings: 0,
-          stop: new AbortController(),
-        });
+        // Each thread keeps only its latest model call.
+        const key = threadKey(request.runtime);
+        const ids = toolCallIds(response);
+        if (ids.length === 0) {
+          pending.delete(key);
+        } else {
+          pending.set(key, {
+            request: request as ModelRequest,
+            handler: handler as ModelHandler,
+            startedAt,
+            toolCallIds: new Set(ids),
+            activeTools: 0,
+            pings: 0,
+            stop: new AbortController(),
+          });
+        }
       }
       return response;
     },
 
     async wrapToolCall(request, handler) {
+      const key = threadKey(request.runtime);
       const id = request.toolCall.id ?? "";
-      const call = pending.get(id);
-      pending.delete(id);
-      if (call === undefined) return handler(request);
+      const call = pending.get(key);
+      if (call === undefined || !call.toolCallIds.has(id)) {
+        return handler(request);
+      }
+      call.toolCallIds.delete(id);
+      if (call.toolCallIds.size === 0) pending.delete(key);
+      // The cache entry may already be gone, e.g. after a long human review.
+      if (call.activeTools === 0 && late(call)) return handler(request);
       call.activeTools += 1;
       if (call.activeTools === 1) {
         call.stop = new AbortController();

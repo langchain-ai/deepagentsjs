@@ -24,8 +24,13 @@ const fakeModel = (name: string, thinking?: unknown) => ({
   thinking,
 });
 
-function modelRequest(anthropic = true, thinking?: unknown): any {
+function modelRequest(
+  anthropic = true,
+  thinking?: unknown,
+  threadId?: string,
+): any {
   return {
+    runtime: { configurable: threadId ? { thread_id: threadId } : {} },
     model: fakeModel(
       anthropic ? "ChatAnthropic" : "FakeListChatModel",
       thinking,
@@ -36,12 +41,12 @@ function modelRequest(anthropic = true, thinking?: unknown): any {
   };
 }
 
-function toolRequest(id: string): any {
+function toolRequest(id: string, threadId?: string): any {
   return {
     toolCall: { id, name: "slow", args: {} },
     tool: undefined,
     state: {},
-    runtime: {},
+    runtime: { configurable: threadId ? { thread_id: threadId } : {} },
   };
 }
 
@@ -197,6 +202,53 @@ describe("anthropicCacheKeepaliveMiddleware", () => {
     ]);
     expect(recorder.pings.length).toBeGreaterThanOrEqual(2);
     expect(recorder.pings.length).toBeLessThanOrEqual(4);
+  });
+
+  it("does not ping a tool call that starts after the cache may have expired", async () => {
+    // e.g. a tool call held for human review past the cache TTL.
+    const mw = anthropicCacheKeepaliveMiddleware({ interval: INTERVAL });
+    const recorder = new Recorder();
+    await mw.wrapModelCall!(modelRequest(), recorder.handler);
+    const realNow = Date.now.bind(Date);
+    const now = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + 60_000);
+    try {
+      await mw.wrapToolCall!(
+        toolRequest("t1"),
+        slowTool(() => INTERVAL * 3),
+      );
+    } finally {
+      now.mockRestore();
+    }
+    expect(recorder.pings).toEqual([]);
+  });
+
+  it("replaces a thread's pending model call with its newer one", async () => {
+    const mw = anthropicCacheKeepaliveMiddleware({ interval: INTERVAL });
+    const recorder = new Recorder(["old"]);
+    await mw.wrapModelCall!(modelRequest(), recorder.handler);
+    await mw.wrapModelCall!(modelRequest(), async () => new AIMessage("done"));
+    await mw.wrapToolCall!(
+      toolRequest("old"),
+      slowTool(() => INTERVAL * 1.5),
+    );
+    expect(recorder.pings).toEqual([]);
+  });
+
+  it("keeps a separate pending model call per thread", async () => {
+    const mw = anthropicCacheKeepaliveMiddleware({ interval: INTERVAL });
+    const a = new Recorder(["a1"]);
+    const b = new Recorder(["b1"]);
+    await mw.wrapModelCall!(modelRequest(true, undefined, "a"), a.handler);
+    await mw.wrapModelCall!(modelRequest(true, undefined, "b"), b.handler);
+    const tool = slowTool(() => INTERVAL * 1.5);
+    await Promise.all([
+      mw.wrapToolCall!(toolRequest("a1", "a"), tool),
+      mw.wrapToolCall!(toolRequest("b1", "b"), tool),
+    ]);
+    expect(a.pings).toHaveLength(1);
+    expect(b.pings).toHaveLength(1);
   });
 
   it("passes an unknown tool call through", async () => {
