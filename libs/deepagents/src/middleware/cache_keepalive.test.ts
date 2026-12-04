@@ -12,9 +12,7 @@ import { z } from "zod/v4";
 
 import {
   anthropicCacheKeepaliveMiddleware,
-  expectedCacheSavings,
   type AnthropicCacheKeepaliveMiddlewareOptions,
-  type CachePricing,
 } from "./cache_keepalive.js";
 
 const INTERVAL = 50;
@@ -47,18 +45,10 @@ function toolRequest(id: string): any {
   };
 }
 
-function toolCallMessage(ids: string[], promptTokens?: number): AIMessage {
+function toolCallMessage(ids: string[]): AIMessage {
   return new AIMessage({
     content: "",
     tool_calls: ids.map((id) => ({ id, name: "slow", args: {} })),
-    usage_metadata:
-      promptTokens === undefined
-        ? undefined
-        : {
-            input_tokens: promptTokens,
-            output_tokens: 10,
-            total_tokens: promptTokens + 10,
-          },
   });
 }
 
@@ -68,13 +58,13 @@ class Recorder {
 
   constructor(
     private ids: string[] = ["t1"],
-    private opts: { failPings?: boolean; promptTokens?: number } = {},
+    private opts: { failPings?: boolean } = {},
   ) {}
 
   handler = async (request: any): Promise<AIMessage> => {
     this.calls.push(request);
     if (this.calls.length === 1) {
-      return toolCallMessage(this.ids, this.opts.promptTokens);
+      return toolCallMessage(this.ids);
     }
     if (this.opts.failPings) throw new Error("ping rejected");
     return new AIMessage("");
@@ -112,8 +102,6 @@ async function run(
     slowTool(() => toolMs),
   );
 }
-
-const OPUS_PRICING: CachePricing = { cacheRead: 0.2, cacheWrite: 5 };
 
 describe("anthropicCacheKeepaliveMiddleware", () => {
   let warn: ReturnType<typeof vi.spyOn> | undefined;
@@ -219,42 +207,6 @@ describe("anthropicCacheKeepaliveMiddleware", () => {
         new ToolMessage({ content: "ok", tool_call_id: r.toolCall.id }),
     );
     expect((result as ToolMessage).content).toBe("ok");
-  });
-
-  describe("pricing", () => {
-    it("expected savings is the miss cost minus the ping cost", () => {
-      // 50k tokens: a miss costs 50k * ($5 - $0.20) / 1M = $0.24, a ping 50k * $0.20 / 1M = $0.01.
-      expect(expectedCacheSavings(OPUS_PRICING, 50_000)).toBeCloseTo(0.23);
-    });
-
-    it("skips pings for a small prompt", async () => {
-      // Saves about $0.02 per ping, under the $0.05 default.
-      const recorder = new Recorder(["t1"], { promptTokens: 5_000 });
-      await run({ pricing: OPUS_PRICING }, recorder, INTERVAL * 3);
-      expect(recorder.pings).toEqual([]);
-    });
-
-    it("keeps pings for a large prompt", async () => {
-      const recorder = new Recorder(["t1"], { promptTokens: 50_000 });
-      await run({ pricing: OPUS_PRICING }, recorder, INTERVAL * 1.5);
-      expect(recorder.pings).toHaveLength(1);
-    });
-
-    it("pings when the prompt size is unknown", async () => {
-      const recorder = new Recorder();
-      await run({ pricing: OPUS_PRICING }, recorder, INTERVAL * 1.5);
-      expect(recorder.pings).toHaveLength(1);
-    });
-
-    it("minExpectedSavings sets the threshold", async () => {
-      const recorder = new Recorder(["t1"], { promptTokens: 5_000 });
-      await run(
-        { pricing: OPUS_PRICING, minExpectedSavings: 0.01 },
-        recorder,
-        INTERVAL * 1.5,
-      );
-      expect(recorder.pings).toHaveLength(1);
-    });
   });
 
   describe("in an agent with ChatAnthropic", () => {

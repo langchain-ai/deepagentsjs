@@ -26,9 +26,6 @@ const DEFAULT_INTERVAL_MS = 240_000;
 /** Bounds the cost of a hung tool to a handful of cache reads. */
 const DEFAULT_MAX_PINGS = 6;
 
-/** Dollars a ping must be expected to save before it is sent. */
-const DEFAULT_MIN_EXPECTED_SAVINGS = 0.05;
-
 /** Model calls whose tool calls never ran (rejected, interrupted) are dropped past this. */
 const MAX_TRACKED_CALLS = 64;
 
@@ -37,42 +34,6 @@ export const CACHE_KEEPALIVE_PING_TAG = "cache_keepalive";
 
 /** LangGraph's `messages` stream skips model runs carrying this tag. */
 const NOSTREAM_TAG = "nostream";
-
-/**
- * Prompt-cache prices of a model, in dollars per million tokens.
- *
- * Used to skip pings that would cost more than the cache miss they prevent.
- *
- * @example
- * ```ts
- * // Claude Opus 5.5 list prices: cache read $0.20, 5-minute cache write $5.
- * const pricing: CachePricing = { cacheRead: 0.2, cacheWrite: 5 };
- * ```
- */
-export interface CachePricing {
-  /** Price of reading cached prompt tokens. */
-  cacheRead: number;
-  /** Price of writing prompt tokens to the cache (the TTL the requests use). */
-  cacheWrite: number;
-}
-
-/**
- * Dollars a ping is expected to save for a prompt of `promptTokens` tokens.
- *
- * A ping reads the cached prompt and outputs nothing; skipping it means the
- * next request writes the prompt again instead of reading it. While a tool
- * call runs, that next request is certain, so the saving is the miss's extra
- * cost minus the ping's cost.
- */
-export function expectedCacheSavings(
-  pricing: CachePricing,
-  promptTokens: number,
-): number {
-  const missCost =
-    (promptTokens * (pricing.cacheWrite - pricing.cacheRead)) / 1e6;
-  const pingCost = (promptTokens * pricing.cacheRead) / 1e6;
-  return missCost - pingCost;
-}
 
 /**
  * Options for {@link anthropicCacheKeepaliveMiddleware}.
@@ -89,18 +50,6 @@ export interface AnthropicCacheKeepaliveMiddlewareOptions {
    * @default 6
    */
   maxPings?: number;
-  /**
-   * The model's cache prices. When unset, every long tool call is pinged
-   * regardless of prompt size.
-   */
-  pricing?: CachePricing;
-  /**
-   * Dollars a ping must be expected to save, per `pricing`, before pings start
-   * for a tool call. Prompts whose size the model response did not report are
-   * always pinged.
-   * @default 0.05
-   */
-  minExpectedSavings?: number;
 }
 
 type ModelHandler = (request: ModelRequest) => Promise<AIMessage> | AIMessage;
@@ -110,7 +59,6 @@ interface PendingCall {
   request: ModelRequest;
   handler: ModelHandler;
   startedAt: number;
-  promptTokens?: number;
   activeTools: number;
   pings: number;
   stop: AbortController;
@@ -209,9 +157,7 @@ function waitOrStop(ms: number, signal: AbortSignal): Promise<boolean> {
  * Pings start only for tool calls that follow an Anthropic model call, stop as
  * soon as the last of those tool calls finishes, and stop for good after
  * `maxPings` pings or the first ping error, so a hung tool costs at most
- * `maxPings` cache reads. With `pricing`, pings are skipped when the prompt is
- * too small for a cache miss to cost `minExpectedSavings` more than a ping.
- * Requests that use extended thinking with a token budget are never pinged,
+ * `maxPings` cache reads. Requests that use extended thinking with a token budget are never pinged,
  * since a ping would change the budget and miss the cache. Pings appear in
  * traces as model calls with one output token, tagged
  * `cache_keepalive` and `nostream` so they never reach a `messages` stream.
@@ -232,12 +178,8 @@ function waitOrStop(ms: number, signal: AbortSignal): Promise<boolean> {
 export function anthropicCacheKeepaliveMiddleware(
   options: AnthropicCacheKeepaliveMiddlewareOptions = {},
 ) {
-  const {
-    interval = DEFAULT_INTERVAL_MS,
-    maxPings = DEFAULT_MAX_PINGS,
-    pricing,
-    minExpectedSavings = DEFAULT_MIN_EXPECTED_SAVINGS,
-  } = options;
+  const { interval = DEFAULT_INTERVAL_MS, maxPings = DEFAULT_MAX_PINGS } =
+    options;
   const pending = new Map<string, PendingCall>();
   let warnedThinking = false;
 
@@ -252,13 +194,6 @@ export function anthropicCacheKeepaliveMiddleware(
       );
     }
     return false;
-  };
-
-  const pays = (call: PendingCall): boolean => {
-    if (pricing === undefined || call.promptTokens === undefined) return true;
-    return (
-      expectedCacheSavings(pricing, call.promptTokens) >= minExpectedSavings
-    );
   };
 
   const register = (response: AIMessage, call: PendingCall): void => {
@@ -304,7 +239,6 @@ export function anthropicCacheKeepaliveMiddleware(
           request: request as ModelRequest,
           handler: handler as ModelHandler,
           startedAt,
-          promptTokens: response.usage_metadata?.input_tokens,
           activeTools: 0,
           pings: 0,
           stop: new AbortController(),
@@ -317,7 +251,7 @@ export function anthropicCacheKeepaliveMiddleware(
       const id = request.toolCall.id ?? "";
       const call = pending.get(id);
       pending.delete(id);
-      if (call === undefined || !pays(call)) return handler(request);
+      if (call === undefined) return handler(request);
       call.activeTools += 1;
       if (call.activeTools === 1) {
         call.stop = new AbortController();

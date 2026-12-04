@@ -80,10 +80,8 @@ export {
 
 export {
   anthropicCacheKeepaliveMiddleware,
-  expectedCacheSavings,
   CACHE_KEEPALIVE_PING_TAG,
   type AnthropicCacheKeepaliveMiddlewareOptions,
-  type CachePricing,
 } from "./cache_keepalive.js";
 
 export {
