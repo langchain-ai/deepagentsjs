@@ -128,7 +128,7 @@ export function getAuthCredentials(
   target?: string,
 ): DaytonaCredentials {
   const apiUrl = getAuthApiUrl(options);
-  if (apiUrl.replace(/\/+$/, "") !== DEFAULT_API_URL) {
+  if (apiUrl !== DEFAULT_API_URL && apiUrl !== `${DEFAULT_API_URL}/`) {
     throw new Error(
       `Custom Daytona API URLs are not supported (got ${apiUrl}). ` +
         "The Daytona SDK 2.x only connects to Daytona Cloud; " +
