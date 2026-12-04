@@ -244,7 +244,12 @@ export function anthropicCacheKeepaliveMiddleware(
         AIMessage.isInstance(response) &&
         (await pingable(request as ModelRequest))
       ) {
-        // Each thread keeps only its latest model call.
+        // Each thread keeps only its latest model call. Entries too old to
+        // ping with no tool calls running (a review nobody resumed, a
+        // cancelled run) are dropped so abandoned threads don't pile up.
+        for (const [staleKey, stale] of pending) {
+          if (stale.activeTools === 0 && late(stale)) pending.delete(staleKey);
+        }
         const key = threadKey(request.runtime);
         const ids = toolCallIds(response);
         if (ids.length === 0) {
