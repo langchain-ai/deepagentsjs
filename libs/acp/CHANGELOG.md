@@ -1,5 +1,13 @@
 # deepagents-acp
 
+## 0.1.46
+
+### Patch Changes
+
+- [#1102](https://github.com/langchain-ai/deepagentsjs/pull/1102) [`9bd1bc4`](https://github.com/langchain-ai/deepagentsjs/commit/9bd1bc4e66069af7fce4e7ca69074e44c2ae79e0) Thanks [@hntrl](https://github.com/hntrl)! - fix(acp): change the CLI's default model from `claude-sonnet-4-5-20250929` to `claude-sonnet-4-6`, because Anthropic retires Claude Sonnet 4.5 on the Claude API on November 30, 2026
+- Updated dependencies [[`680b097`](https://github.com/langchain-ai/deepagentsjs/commit/680b097afe19f813547ef8e539a9a5ac3d1a4061), [`c75cefa`](https://github.com/langchain-ai/deepagentsjs/commit/c75cefac3d616a631542f97b592229fdafdbae80), [`61b0f0e`](https://github.com/langchain-ai/deepagentsjs/commit/61b0f0e3519e4758ae3a1a1e03d7f3aa2eaaea21)]:
+  - deepagents@1.17.2
+
 ## 0.1.45
 
 ### Patch Changes
