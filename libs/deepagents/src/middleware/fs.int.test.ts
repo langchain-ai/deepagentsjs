@@ -745,11 +745,7 @@ describe("Filesystem Middleware Integration Tests", () => {
       const config = { configurable: { thread_id: crypto.randomUUID() } };
       const response = await agent.invoke(
         {
-          messages: [
-            new HumanMessage(
-              "Use the write_file tool to overwrite /existing.txt with 'new content'",
-            ),
-          ],
+          messages: [new HumanMessage("Write 'new content' to /existing.txt")],
           files: {
             "/existing.txt": {
               content: ["Already exists"],
