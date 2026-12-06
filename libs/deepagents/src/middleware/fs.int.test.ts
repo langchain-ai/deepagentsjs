@@ -871,7 +871,9 @@ describe("Filesystem Middleware Integration Tests", () => {
       const response = await agent.invoke(
         {
           messages: [
-            new HumanMessage("Use glob to find all Python files in /memories"),
+            new HumanMessage(
+              "Use the glob tool with path '/memories' and pattern '**/*.py' to find all Python files",
+            ),
           ],
           files: {},
         } as any,
