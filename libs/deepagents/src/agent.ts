@@ -498,6 +498,7 @@ export function createDeepAgent<
       defaultInterruptOn: interruptOn,
       subagents: inlineSubagents,
       generalPurposeAgent: false,
+      taskDescription: toolOverrides.task ?? null,
       parentSystemPrompt: finalSystemPrompt,
     }),
     // Automatically summarizes conversation history when token limits are approached.

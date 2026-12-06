@@ -1914,7 +1914,7 @@ describe("fork mode", () => {
         {
           type: "image",
           mimeType: "image/png",
-          deepagents_blob: "a".repeat(64),
+          metadata: { deepagents_blob: "a".repeat(64) },
         },
       ] as never,
       tool_call_id: "c1",
@@ -1926,7 +1926,11 @@ describe("fork mode", () => {
     });
 
     expect(messages[1].content).toEqual([
-      { type: "image", mimeType: "image/png", deepagents_blob: "a".repeat(64) },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { deepagents_blob: "a".repeat(64) },
+      },
     ]);
   });
 

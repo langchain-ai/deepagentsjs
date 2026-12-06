@@ -918,6 +918,8 @@ function createTaskTool(options: {
 
   const finalTaskDescription = taskDescription
     ? taskDescription
+        .split("{available_agents}")
+        .join(subagentDescriptions.join("\n"))
     : getTaskToolDescription(subagentDescriptions);
 
   // Populated below by getSubagents(); runTask only reads these once actually invoked.
@@ -1126,7 +1128,10 @@ export interface SubAgentMiddlewareOptions {
   systemPrompt?: string | null;
   /** Whether to include the general-purpose agent */
   generalPurposeAgent?: boolean;
-  /** Custom description for the task tool */
+  /**
+   * Custom description for the task tool. A `{available_agents}` placeholder
+   * is replaced with the list of available subagents.
+   */
   taskDescription?: string | null;
   /** Inherited by a `mode: "fork"` declarative or compiled subagent */
   parentSystemPrompt?: string | SystemMessage | null;

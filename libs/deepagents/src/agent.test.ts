@@ -451,6 +451,28 @@ describe("profile tool exclusions", () => {
   });
 });
 
+describe("profile task tool description", () => {
+  afterEach(() => {
+    _resetRegistryForTesting();
+  });
+
+  it("applies a profile's task override with the subagent list filled in", () => {
+    registerHarnessProfile("taskdesctest", {
+      toolDescriptionOverrides: { task: "Pick one:\n{available_agents}" },
+      generalPurposeSubagent: { description: "Custom general-purpose agent" },
+    });
+
+    const agent = createDeepAgent({ model: "taskdesctest:model" });
+    const tools = (agent as any).graph?.nodes?.tools?.bound?.tools ?? [];
+    const task = tools.find((t: { name: string }) => t.name === "task");
+
+    expect(task.description.startsWith("Pick one:\n")).toBe(true);
+    expect(task.description).toContain("general-purpose");
+    expect(task.description).toContain("Custom general-purpose agent");
+    expect(task.description).not.toContain("{available_agents}");
+  });
+});
+
 describe("Todo list middleware", () => {
   function getToolNames(agent: unknown): string[] {
     const tools = (agent as any).graph?.nodes?.tools?.bound?.tools ?? [];
