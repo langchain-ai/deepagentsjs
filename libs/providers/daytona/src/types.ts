@@ -180,6 +180,10 @@ export interface DaytonaSandboxOptions {
      * If not provided, reads from `DAYTONA_API_URL` environment variable
      * or uses the default Daytona API URL.
      *
+     * Only Daytona Cloud (`https://app.daytona.io/api`) is supported: the
+     * Daytona SDK 2.x refuses custom API URLs, so any other value throws.
+     *
+     * @deprecated Custom API URLs are no longer supported; omit this option.
      * @default "https://app.daytona.io/api"
      */
     apiUrl?: string;
