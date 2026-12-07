@@ -1,5 +1,81 @@
 # deepagents
 
+## 1.17.1
+
+### Patch Changes
+
+- [#557](https://github.com/langchain-ai/deepagentsjs/pull/557) [`e21fb23`](https://github.com/langchain-ai/deepagentsjs/commit/e21fb23ec369c87f79e2bb01ef116f791431d662) Thanks [@johannes117](https://github.com/johannes117)! - fix(acp): run the filesystem backend in virtual mode so tool searches stay within the workspace instead of scanning (and crashing on) the host filesystem
+
+- [#1084](https://github.com/langchain-ai/deepagentsjs/pull/1084) [`e261b7c`](https://github.com/langchain-ai/deepagentsjs/commit/e261b7c94625993947b591e37ed501c2d8f206ec) Thanks [@hntrl](https://github.com/hntrl)! - fix(deepagents): align the edit_file prompt with Python by removing the incorrect claim that editing an unread file raises an error
+
+- [#1090](https://github.com/langchain-ai/deepagentsjs/pull/1090) [`2dd1d79`](https://github.com/langchain-ai/deepagentsjs/commit/2dd1d79860c5d1dcd83cd22c8e5171dbc6d188af) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - fix(deepagents): drop the redundant backend line from the `execute` tool description; the tool is already hidden when the backend can't run commands
+
+- [#1097](https://github.com/langchain-ai/deepagentsjs/pull/1097) [`a979eb9`](https://github.com/langchain-ai/deepagentsjs/commit/a979eb96c0066ccd18d43006f60e80e1c0911430) Thanks [@ccurme](https://github.com/ccurme)! - Reject later `write_file`, `edit_file`, and `delete` calls targeting the same normalized path within one model response, matching Python's filesystem middleware guard. This prevents same-response lost updates without changing backend atomicity.
+
+- [#1096](https://github.com/langchain-ai/deepagentsjs/pull/1096) [`cc136b0`](https://github.com/langchain-ai/deepagentsjs/commit/cc136b0ef58f326066b018e18a2ed95e12b3f4a9) Thanks [@gethin-langchain](https://github.com/gethin-langchain)! - fix(deepagents): make the placeholder `ToolMessage` for a tool call with no recorded result cause-neutral, so it no longer claims another message cancelled the call when a run was stopped or restarted mid-tool
+
+- [#1104](https://github.com/langchain-ai/deepagentsjs/pull/1104) [`ea4e981`](https://github.com/langchain-ai/deepagentsjs/commit/ea4e981cedc5e79cbcad3fb45448e63b5c83afd6) Thanks [@eliornl](https://github.com/eliornl)! - Remove the experimental v3 streaming types and the `streamTransformers` option.
+  
+  The v3 event stream (`streamEvents(..., { version: "v3" })`) was documented as experimental, and `langchain` 1.6.8 deprecated it. deepagents no longer layers its own types and options on top of it:
+  
+  - `DeepAgentRunStream` and `SubagentRunStream` are no longer exported from `deepagents`. If you still need them, import `AgentRunStream` and `SubagentRunStream` from `langchain` while it ships them.
+  - `createDeepAgent` no longer accepts `streamTransformers`. TypeScript rejects the option, and plain JavaScript callers get it ignored.
+  - `agent.streamEvents(..., { version: "v3" })` still runs. It now has the return type of langchain's `ReactAgent`, so `run.subagents` is no longer narrowed to the declared subagents, and `run.toolCalls` is typed from the `tools` option alone. Built-in tools such as `task` still arrive at run time but are no longer part of that type, and with no custom tools the element type is `never`. Annotate the run as langchain's `AgentRunStream` (`const run: AgentRunStream = await agent.streamEvents(...)`) to read every call with `name: string`.
+  - The `TStreamTransformers` type parameter is removed from `createDeepAgent`, `CreateDeepAgentParams` and `DeepAgentTypeConfig`. On `createDeepAgent` and `CreateDeepAgentParams` it was the 6th of 8, so `TStateSchema` and `TSkills` each move up one position, and code that passes six or more explicit type arguments has to drop the sixth. On `DeepAgentTypeConfig` it was the 7th and last.
+  
+  To follow subagents, use `agent.stream()` with `streamMode` and `subgraphs: true`. Each subagent's chunks arrive under its own `tools:<id>` namespace, with the subagent's name as `lc_agent_name` in the message metadata:
+  
+  ```ts
+  for await (const [namespace, mode, data] of await agent.stream(input, {
+    streamMode: ["messages", "updates"],
+    subgraphs: true,
+  })) {
+    if (mode === "messages" && namespace.length > 0) {
+      const [message, metadata] = data;
+      console.log(namespace[0], metadata.lc_agent_name, message.text);
+    }
+  }
+  ```
+  
+  The `@langchain/langgraph-sdk` peer range now also accepts 2.x from 2.0.1. The 2.0.0 on npm is a deprecated build and stays excluded.
+
+- [#1103](https://github.com/langchain-ai/deepagentsjs/pull/1103) [`d2f82ca`](https://github.com/langchain-ai/deepagentsjs/commit/d2f82ca52696198bf86819b6c3210fd9fd46e857) Thanks [@eliornl](https://github.com/eliornl)! - fix(deepagents): keep the summarization middleware's summary model call off the `messages` stream, so the summary text no longer arrives as an AI message before the real answer
+
+## 1.17.0
+
+### Minor Changes
+
+- [#1058](https://github.com/langchain-ai/deepagentsjs/pull/1058) [`06fa9a9`](https://github.com/langchain-ai/deepagentsjs/commit/06fa9a9a91dedb7ac67c2838a5d349cdbc448c59) Thanks [@byhow](https://github.com/byhow)! - `createDeepAgent` stores `messages` as per-step deltas with a full copy every 50 updates, as Python deepagents does, instead of copying the whole conversation into every checkpoint. A 100-step run on `MemorySaver` stores 4.0 MB instead of 112.4 MB, and runs 5.5x faster per step. `getState` returns the same messages, and existing threads continue in place. A custom `stateSchema` keeps the delta channel unless it declares `messages` itself. Subagents defined by a spec still store full copies, while a deep agent passed as a subagent's `runnable` stores deltas.
+  
+  - Postgres users should upgrade `@langchain/langgraph-checkpoint-postgres` to 1.1.3 or later, which reads the deltas in a few paged queries.
+  - Removing a message whose id is not in the state is now ignored instead of throwing.
+  - The `@langchain/langgraph-checkpoint` floor rises to `^1.2.0`. With SQLite, use `@langchain/langgraph-checkpoint-sqlite` 1.1.0 or later so parallel tool results reload in call order.
+  - Downgrading deepagents after it has saved threads is safe only while `@langchain/langgraph` stays at 1.5.1 or later. Earlier versions read those threads as having no messages.
+
+### Patch Changes
+
+- [#1075](https://github.com/langchain-ai/deepagentsjs/pull/1075) [`eed9717`](https://github.com/langchain-ai/deepagentsjs/commit/eed97173355dfb7a03ed7dc6cd062381c53a8584) Thanks [@eliornl](https://github.com/eliornl)! - fix(deepagents): stream async subagent runs to apps that join them
+  
+  The runs that the async subagent tools start on the same deployment, and the run that wakes the parent when a task finishes, now stream like an app's own runs. An app that joins one of these runs sees the reply token by token, including from subgraphs, and can replay events it missed. Subagents with a `url` keep their server's defaults.
+
+## 1.16.5
+
+### Patch Changes
+
+- [#1046](https://github.com/langchain-ai/deepagentsjs/pull/1046) [`a7cb900`](https://github.com/langchain-ai/deepagentsjs/commit/a7cb90020ca886a533279774b1b7d9ee110060bf) Thanks [@hntrl](https://github.com/hntrl)! - fix(deepagents): bind filesystem permission decisions to the target the operation uses
+  
+  `read_file`, `write_file`, `edit_file` and `delete` now run on the resolved path that was checked, and refuse a path whose symlinks resolve into a different `CompositeBackend` route. On Linux, `FilesystemBackend` also holds the parent directory open and makes the final decision on its real location, so swapping a symlink or directory after the check cannot reach a denied target.
+
+- [#1051](https://github.com/langchain-ai/deepagentsjs/pull/1051) [`b9501d4`](https://github.com/langchain-ai/deepagentsjs/commit/b9501d4824e424d31e9786273e674a8f51243019) Thanks [@byhow](https://github.com/byhow)! - fix(deepagents): stop `FilesystemBackend.downloadFiles` hanging on a FIFO
+  
+  `downloadFiles` opens files without blocking and reports `file_not_found` for anything that is not a regular file or directory, so a FIFO no longer hangs the call and a device such as `/dev/zero` is no longer read without limit.
+
+- [#1000](https://github.com/langchain-ai/deepagentsjs/pull/1000) [`cca721d`](https://github.com/langchain-ai/deepagentsjs/commit/cca721d0289ca0f9eb1c483e2cbff1bc7dc07b81) Thanks [@byhow](https://github.com/byhow)! - Widen the `langsmith` peer range to `>=0.11.0 <1.0.0`, the range `langchain` 1.6 requires. The old range, `>=0.7.1 <0.10.0`, failed strict peer installs next to `langchain` 1.6 and let an install hold two `langsmith` copies.
+
+- [#1037](https://github.com/langchain-ai/deepagentsjs/pull/1037) [`2a9144b`](https://github.com/langchain-ai/deepagentsjs/commit/2a9144b4ceb801936e217037483020542bc1a937) Thanks [@richardscarrott](https://github.com/richardscarrott)! - feat(deepagents): record the subagent's checkpoint namespace on the `task` tool message
+  
+  The `task` tool's `ToolMessage` carries `artifact: { checkpoint_ns }`, the checkpoint namespace the subagent saved under. A client can load a finished subagent's history from that namespace instead of scanning the thread's history.
+
 ## 1.16.4
 
 ### Patch Changes

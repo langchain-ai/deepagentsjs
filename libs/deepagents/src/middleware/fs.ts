@@ -15,6 +15,7 @@ import {
   ToolMessage,
   type AgentMiddleware as _AgentMiddleware,
   type ToolRuntime,
+  type ToolCallRequest,
 } from "langchain";
 import { omitPayload } from "@langchain/core/tracers/tracer_langchain";
 import type { BaseMessage } from "@langchain/core/messages";
@@ -32,9 +33,11 @@ import type {
   BackendProtocolV2,
   BackendRuntime,
   DeleteResult,
+  EditResult,
   FileData,
   LsResult,
   ReadResult,
+  WriteResult,
 } from "../backends/protocol.js";
 import { isSandboxBackend, resolveBackend } from "../backends/protocol.js";
 import { StateBackend } from "../backends/state.js";
@@ -75,6 +78,45 @@ function normalizeFilePathInput(input: unknown): unknown {
     return { ...rest, file_path: path };
   }
   return input;
+}
+
+function fileMutationPath(
+  call: ToolCallRequest["toolCall"],
+): string | undefined {
+  if (!["write_file", "edit_file", "delete"].includes(call.name)) return;
+  const input = normalizeFilePathInput(call.args) as
+    | { file_path?: unknown }
+    | undefined;
+  if (typeof input?.file_path !== "string") return;
+  try {
+    return validatePath(input.file_path);
+  } catch {
+    return;
+  }
+}
+
+function parallelFileMutationError(
+  request: ToolCallRequest,
+): ToolMessage | undefined {
+  const { toolCall, state } = request;
+  const path = fileMutationPath(toolCall);
+  if (!path || !toolCall.id) return;
+  const turn = state.messages?.findLast((message) =>
+    AIMessage.isInstance(message),
+  );
+  for (const sibling of turn?.tool_calls ?? []) {
+    if (sibling.id === toolCall.id) return;
+    if (fileMutationPath(sibling) === path) {
+      return new ToolMessage({
+        content:
+          "Error: parallel file mutations to the same path are not allowed.",
+        tool_call_id: toolCall.id,
+        name: toolCall.name,
+        status: "error",
+      });
+    }
+  }
+  return;
 }
 
 /**
@@ -142,7 +184,7 @@ export const NUM_CHARS_PER_TOKEN = 4;
  * Default values for read_file tool pagination (in lines).
  */
 export const DEFAULT_READ_LINE_OFFSET = 0;
-export const DEFAULT_READ_LINE_LIMIT = 100;
+export const DEFAULT_READ_LINE_LIMIT = 1000;
 
 /**
  * Maximum size for binary (non-text) files read via read_file, in bytes.
@@ -604,6 +646,7 @@ import {
 } from "../permissions/enforce.js";
 import { CompositeBackend } from "../backends/composite.js";
 import { getRealpath } from "../backends/realpath.js";
+import { getPin } from "../backends/pin.js";
 
 /**
  * Zod schema for legacy FileDataV1 (content as line array).
@@ -731,11 +774,15 @@ async function resolveRealPath(
 /**
  * Check whether `path` is permitted under `rules` for `operation`.
  *
- * Returns the canonical path to hand the backend, or an error string to
- * surface to the model. The decision covers every form of the target: the
- * lexical canonical path (dot and empty segments dropped) and, when the
- * backend has a realpath hook, the symlink-resolved path it would actually
- * touch. A deny on either blocks the call.
+ * Returns the canonical path, the `target` to hand the backend for a
+ * single-file operation, or an error string to surface to the model. The
+ * decision covers every form of the target: the lexical canonical path (dot
+ * and empty segments dropped) and, when the backend has a realpath hook, the
+ * symlink-resolved path it would actually touch. A deny on either blocks the
+ * call.
+ *
+ * `target` is the path with its parent resolved once and checked, so a
+ * symlink swapped after the check cannot redirect the operation.
  *
  * Never throws: an invalid path (non-absolute, or containing `..` or `~`), one
  * the backend cannot resolve, or a denied one is a recoverable tool error, not
@@ -748,12 +795,15 @@ async function checkPermission(
   rules: FilesystemPermission[],
   operation: FilesystemOperation,
   path: string,
-): Promise<{ path: string; error?: undefined } | { error: string }> {
+): Promise<
+  { path: string; target: string; error?: undefined } | { error: string }
+> {
   if (rules.length === 0) {
-    return { path };
+    return { path, target: path };
   }
 
   let canonical: string;
+  let target: string;
   let real: string;
   try {
     canonical = validatePath(path);
@@ -762,9 +812,16 @@ async function checkPermission(
         error: `Error: permission denied for ${operation} on ${canonical}`,
       };
     }
-    real = await resolveRealPath(backend, canonical);
+    target = await resolveParentRealPath(backend, canonical);
+    real = await resolveRealPath(backend, target);
   } catch (error) {
     return { error: `Error: ${getErrorMessage(error)}` };
+  }
+
+  if (crossesRoute(backend, canonical, target)) {
+    return {
+      error: `Error: ${canonical} resolves to ${target}, which is served by a different backend`,
+    };
   }
 
   if (
@@ -776,7 +833,79 @@ async function checkPermission(
     };
   }
 
-  return { path: canonical };
+  return { path: canonical, target };
+}
+
+/**
+ * Run a single-path `operation` on `target` through the backend's pin hook when
+ * rules are configured and the backend has one, so the final decision is made
+ * on the directory the operation actually uses. `isDenied` receives the real
+ * path. Without a hook, `operation` runs on the path `checkPermission` resolved.
+ *
+ * Errors raised here, rather than by `operation`, start with `errorPrefix` so
+ * they match how the calling tool formats backend errors.
+ */
+async function runBoundToTarget<T extends { error?: string }>(
+  backend: BackendProtocolV2,
+  rules: FilesystemPermission[],
+  target: string,
+  options: { create: boolean; describe: string; errorPrefix: string },
+  isDenied: (realPath: string) => boolean,
+  operation: () => Promise<T>,
+): Promise<T | { error: string }> {
+  const pin = rules.length > 0 ? getPin(backend) : undefined;
+  if (pin === undefined) {
+    return operation();
+  }
+  const { create, describe, errorPrefix } = options;
+  let operationStarted = false;
+  try {
+    return await pin(
+      target,
+      { create },
+      (realPath) => {
+        const real = validatePath(realPath);
+        return isDenied(real)
+          ? `${errorPrefix}permission denied for ${describe} (resolves to ${real})`
+          : undefined;
+      },
+      () => {
+        operationStarted = true;
+        return operation();
+      },
+    );
+  } catch (error) {
+    if (operationStarted) {
+      throw error;
+    }
+    return {
+      error: `${errorPrefix}${describe} failed: ${getErrorMessage(error)}`,
+    };
+  }
+}
+
+/**
+ * Whether `target` is served by a different `CompositeBackend` route than
+ * `requested`. Symlink resolution must not move an operation to another
+ * backend.
+ */
+function crossesRoute(
+  backend: BackendProtocolV2,
+  requested: string,
+  target: string,
+): boolean {
+  const resolveBackendForPath = (
+    backend as {
+      resolveBackendForPath?: (path: string) => [BackendProtocolV2, string];
+    }
+  ).resolveBackendForPath;
+  if (typeof resolveBackendForPath !== "function" || requested === target) {
+    return false;
+  }
+  return (
+    resolveBackendForPath.call(backend, requested)[0] !==
+    resolveBackendForPath.call(backend, target)[0]
+  );
 }
 
 /**
@@ -1052,10 +1181,11 @@ function parentPath(path: string): string {
 }
 
 /**
- * Resolve the path a delete of `target` would actually remove. Backends unlink
- * a symlink leaf rather than following it, so only the parent is resolved.
+ * Resolve symlinks in the parent of `target`, keeping its leaf as given.
+ * Backends refuse to follow (or, for delete, unlink) a symlinked leaf, so this
+ * is the path a single-file operation actually touches.
  */
-async function resolveDeleteRealPath(
+async function resolveParentRealPath(
   backend: BackendProtocolV2,
   target: string,
 ): Promise<string> {
@@ -1161,7 +1291,7 @@ export const EDIT_FILE_TOOL_DESCRIPTION = context`
   Performs exact string replacements in files.
 
   Usage:
-  - You must read the file before editing; this tool errors otherwise.
+  - You must read the file before editing.
   - Preserve the exact source indentation from the read output, and never include the read status header in old_string or new_string.
   - Prefer editing an existing file over creating a new one.
   - Only use emojis if the user explicitly requests it.
@@ -1204,6 +1334,8 @@ const EXECUTE_SEARCH_GUIDANCE = {
   none: "",
 } as const;
 
+// Only shown to the model when the backend implements SandboxBackendProtocol
+// (see `isSandboxBackend`); otherwise `execute` is removed from the tool list.
 function getExecuteToolDescription(hasGrep: boolean, hasGlob: boolean): string {
   const searchGuidance = hasGrep
     ? hasGlob
@@ -1229,8 +1361,6 @@ function getExecuteToolDescription(hasGrep: boolean, hasGlob: boolean): string {
     - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
     - Use absolute paths and avoid \`cd\` so the working directory stays stable.
     - ${searchGuidance}Use read_file rather than cat/head/tail.${examples.length ? `\n${examples.join("\n")}` : ""}
-
-    Only available on backends implementing SandboxBackendProtocol; otherwise it returns an error.
   `;
 }
 
@@ -1344,10 +1474,17 @@ function createReadFileTool(
         requestedLimit,
       );
 
-      const readResult = await resolvedBackend.read(
-        permission.path,
-        offset,
-        limit,
+      const readResult: ReadResult = await runBoundToTarget(
+        resolvedBackend,
+        permissions,
+        permission.target,
+        {
+          create: false,
+          describe: `read on ${permission.path}`,
+          errorPrefix: "",
+        },
+        (real) => decidePathAccess(permissions, "read", real) === "deny",
+        async () => resolvedBackend.read(permission.target, offset, limit),
       );
       if (readResult.error) {
         return toolError(runtime, "read_file", `Error: ${readResult.error}`);
@@ -1493,7 +1630,18 @@ function createWriteFileTool(
       }
 
       const { file_path, content } = input;
-      const result = await resolvedBackend.write(permission.path, content);
+      const result: WriteResult = await runBoundToTarget(
+        resolvedBackend,
+        permissions,
+        permission.target,
+        {
+          create: true,
+          describe: `write on ${permission.path}`,
+          errorPrefix: "Error: ",
+        },
+        (real) => decidePathAccess(permissions, "write", real) === "deny",
+        async () => resolvedBackend.write(permission.target, content),
+      );
 
       if (result.error) {
         return toolError(runtime, "write_file", result.error);
@@ -1562,11 +1710,23 @@ function createEditFileTool(
       }
 
       const { file_path, old_string, new_string, replace_all = false } = input;
-      const result = await resolvedBackend.edit(
-        permission.path,
-        old_string,
-        new_string,
-        replace_all,
+      const result: EditResult = await runBoundToTarget(
+        resolvedBackend,
+        permissions,
+        permission.target,
+        {
+          create: false,
+          describe: `write on ${permission.path}`,
+          errorPrefix: "Error: ",
+        },
+        (real) => decidePathAccess(permissions, "write", real) === "deny",
+        async () =>
+          resolvedBackend.edit(
+            permission.target,
+            old_string,
+            new_string,
+            replace_all,
+          ),
       );
 
       if (result.error) {
@@ -1660,10 +1820,11 @@ function createDeleteTool(
         );
       }
 
+      let deleteTarget = validatedPath;
       if (permissions.length > 0) {
         let realTarget: string;
         try {
-          realTarget = await resolveDeleteRealPath(
+          realTarget = await resolveParentRealPath(
             resolvedBackend,
             validatedPath,
           );
@@ -1672,6 +1833,13 @@ function createDeleteTool(
             runtime,
             "delete",
             `Error: ${getErrorMessage(error)}`,
+          );
+        }
+        if (crossesRoute(resolvedBackend, validatedPath, realTarget)) {
+          return toolError(
+            runtime,
+            "delete",
+            `Error: ${validatedPath} resolves to ${realTarget}, which is served by a different backend`,
           );
         }
         if (realTarget !== validatedPath) {
@@ -1688,6 +1856,7 @@ function createDeleteTool(
             );
           }
         }
+        deleteTarget = realTarget;
       }
 
       if (!supportsDelete(resolvedBackend)) {
@@ -1698,13 +1867,25 @@ function createDeleteTool(
         );
       }
 
-      const result: DeleteResult = await resolvedBackend.delete(validatedPath);
+      const result: DeleteResult = await runBoundToTarget(
+        resolvedBackend,
+        permissions,
+        deleteTarget,
+        {
+          create: false,
+          describe: `write on ${validatedPath}`,
+          errorPrefix: "Error: ",
+        },
+        (real) =>
+          findDeleteDenyPatterns(permissions, real, hasDescendants).length > 0,
+        async () => resolvedBackend.delete(deleteTarget),
+      );
       if (result.error) {
         return toolError(runtime, "delete", result.error);
       }
 
       const message = new ToolMessage({
-        content: `Deleted ${result.path ?? validatedPath}`,
+        content: `Deleted ${result.path === undefined || result.path === deleteTarget ? validatedPath : result.path}`,
         tool_call_id: runtime.toolCall?.id as string,
         name: "delete",
         metadata: result.metadata,
@@ -2632,6 +2813,8 @@ export function createFilesystemMiddleware(
       }
     },
     wrapToolCall: async (request, handler) => {
+      const parallelMutationError = parallelFileMutationError(request);
+      if (parallelMutationError) return parallelMutationError;
       const toolName = request.toolCall?.name;
       let result = await handler(request);
 
