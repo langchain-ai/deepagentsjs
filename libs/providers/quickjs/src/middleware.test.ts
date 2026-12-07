@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createAgent, tool } from "langchain";
+import { createAgent, humanInTheLoopMiddleware, tool } from "langchain";
 import { fakeModel } from "@langchain/core/testing";
 import { awaitAllCallbacks } from "@langchain/core/callbacks/promises";
 import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
@@ -10,7 +10,7 @@ import {
   SystemMessage,
   ToolMessage,
 } from "@langchain/core/messages";
-import { Command } from "@langchain/langgraph";
+import { Command, MemorySaver } from "@langchain/langgraph";
 import {
   createCodeInterpreterMiddleware,
   generatePtcPrompt,
@@ -472,7 +472,9 @@ describe("createCodeInterpreterMiddleware", () => {
       });
 
       // Subagents of one type share the agent and the parent's thread_id.
-      const config = { configurable: { thread_id: "parent-thread" } };
+      const config = {
+        configurable: { thread_id: "parent-thread", ls_agent_type: "subagent" },
+      };
       const results = await Promise.all(
         ["a", "b"].map((label) =>
           agent.invoke({ messages: [new HumanMessage(label)] }, config),
@@ -483,6 +485,69 @@ describe("createCodeInterpreterMiddleware", () => {
         const toolMessages = results[i].messages.filter(ToolMessage.isInstance);
         expect(toolMessages.at(-1)?.content).toBe(`→ ${label}`);
       }
+    });
+  });
+
+  describe("leaked sessions", () => {
+    const evalThen = (last: AIMessage | Error) => {
+      const model = fakeModel()
+        .respondWithTools([
+          { name: "eval", args: { code: "var x = 1" }, id: "e" },
+        ])
+        .respond(last);
+      return createAgent({
+        model,
+        middleware: [createCodeInterpreterMiddleware()],
+      });
+    };
+
+    it("reclaims a failed run's session on the next run on the thread", async () => {
+      const config = { configurable: { thread_id: "leak" } };
+      await expect(
+        evalThen(new Error("boom")).invoke(
+          { messages: [new HumanMessage("go")] },
+          config,
+        ),
+      ).rejects.toThrow("boom");
+      expect(ReplSession.hasAnyForThread("leak")).toBe(true);
+
+      await evalThen(new AIMessage("done")).invoke(
+        { messages: [new HumanMessage("go")] },
+        config,
+      );
+      expect(ReplSession.hasAnyForThread("leak")).toBe(false);
+    });
+
+    it("keeps the session across an interrupt and resume", async () => {
+      const approve = tool(async () => "approved", {
+        name: "approve",
+        description: "approve",
+        schema: z.object({}),
+      });
+      const model = fakeModel()
+        .respondWithTools([
+          { name: "eval", args: { code: "var x = 41" }, id: "e1" },
+        ])
+        .respondWithTools([{ name: "approve", args: {}, id: "a" }])
+        .respondWithTools([{ name: "eval", args: { code: "x + 1" }, id: "e2" }])
+        .respond(new AIMessage("done"));
+      const agent = createAgent({
+        model,
+        tools: [approve],
+        checkpointer: new MemorySaver(),
+        middleware: [
+          createCodeInterpreterMiddleware(),
+          humanInTheLoopMiddleware({ interruptOn: { approve: true } }),
+        ],
+      });
+      const config = { configurable: { thread_id: "hitl" } };
+      await agent.invoke({ messages: [new HumanMessage("go")] }, config);
+      const result = await agent.invoke(
+        new Command({ resume: { decisions: [{ type: "approve" }] } }),
+        config,
+      );
+      const last = result.messages.filter(ToolMessage.isInstance).at(-1);
+      expect(last?.content).toBe("→ 42");
     });
   });
 

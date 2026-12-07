@@ -579,6 +579,18 @@ export class ReplSession {
   }
 
   /**
+   * Dispose and remove every session keyed under `threadId`.
+   */
+  static deleteThreadSessions(threadId: string): void {
+    const prefix = `${threadId}:`;
+    for (const [key, session] of ReplSession.sessions) {
+      if (key.startsWith(prefix)) {
+        session.dispose();
+      }
+    }
+  }
+
+  /**
    * Dispose and remove the session with the given key, if it exists.
    */
   static deleteSession(key: string): void {

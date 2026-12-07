@@ -602,7 +602,18 @@ export function createCodeInterpreterMiddleware(
     tracePolicy: { processInputs: omitPayload },
     stateSchema: QuickJSStateSchema,
     tools: [evalTool],
-    beforeAgent: () => ({ _quickjsSessionId: crypto.randomUUID() }),
+    beforeAgent: (_state, runtime) => {
+      const threadId = runtime.configurable?.thread_id;
+      // A top-level run on a thread starts after every earlier run on it ended,
+      // so it reclaims sessions they leaked by throwing, being cancelled, or
+      // never resuming an interrupt (none of which reach `afterAgent`).
+      if (threadId && runtime.configurable?.ls_agent_type !== "subagent") {
+        ReplSession.deleteThreadSessions(threadId);
+      }
+      return {
+        _quickjsSessionId: `${threadId ?? DEFAULT_SESSION_ID}:${crypto.randomUUID()}`,
+      };
+    },
     wrapModelCall: async (request, handler) => {
       const agentTools = (request.tools || []) as StructuredToolInterface[];
       ptcTools = filterToolsForPtc(agentTools);
