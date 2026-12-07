@@ -579,10 +579,9 @@ export class ReplSession {
   }
 
   /**
-   * Dispose and remove every session keyed under `threadId`.
+   * Dispose and remove every session whose key starts with `prefix`.
    */
-  static deleteThreadSessions(threadId: string): void {
-    const prefix = `${threadId}:`;
+  static deleteSessionsWithPrefix(prefix: string): void {
     for (const [key, session] of ReplSession.sessions) {
       if (key.startsWith(prefix)) {
         session.dispose();

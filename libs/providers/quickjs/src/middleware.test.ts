@@ -489,33 +489,40 @@ describe("createCodeInterpreterMiddleware", () => {
   });
 
   describe("leaked sessions", () => {
-    const evalThen = (last: AIMessage | Error) => {
-      const model = fakeModel()
-        .respondWithTools([
-          { name: "eval", args: { code: "var x = 1" }, id: "e" },
-        ])
-        .respond(last);
+    const evalAgent = (...last: (AIMessage | Error)[]) => {
+      const model = fakeModel();
+      for (const message of last) {
+        model
+          .respondWithTools([
+            { name: "eval", args: { code: "var x = 1" }, id: "e" },
+          ])
+          .respond(message);
+      }
       return createAgent({
         model,
         middleware: [createCodeInterpreterMiddleware()],
       });
     };
+    const go = { messages: [new HumanMessage("go")] };
 
     it("reclaims a failed run's session on the next run on the thread", async () => {
       const config = { configurable: { thread_id: "leak" } };
-      await expect(
-        evalThen(new Error("boom")).invoke(
-          { messages: [new HumanMessage("go")] },
-          config,
-        ),
-      ).rejects.toThrow("boom");
+      const agent = evalAgent(new Error("boom"), new AIMessage("done"));
+      await expect(agent.invoke(go, config)).rejects.toThrow("boom");
       expect(ReplSession.hasAnyForThread("leak")).toBe(true);
 
-      await evalThen(new AIMessage("done")).invoke(
-        { messages: [new HumanMessage("go")] },
-        config,
-      );
+      await agent.invoke(go, config);
       expect(ReplSession.hasAnyForThread("leak")).toBe(false);
+    });
+
+    it("leaves other agents' sessions on the thread alone", async () => {
+      const config = { configurable: { thread_id: "shared" } };
+      await expect(
+        evalAgent(new Error("boom")).invoke(go, config),
+      ).rejects.toThrow("boom");
+
+      await evalAgent(new AIMessage("done")).invoke(go, config);
+      expect(ReplSession.hasAnyForThread("shared")).toBe(true);
     });
 
     it("keeps the session across an interrupt and resume", async () => {

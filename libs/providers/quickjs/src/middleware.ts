@@ -604,15 +604,14 @@ export function createCodeInterpreterMiddleware(
     tools: [evalTool],
     beforeAgent: (_state, runtime) => {
       const threadId = runtime.configurable?.thread_id;
-      // A top-level run on a thread starts after every earlier run on it ended,
-      // so it reclaims sessions they leaked by throwing, being cancelled, or
-      // never resuming an interrupt (none of which reach `afterAgent`).
+      const prefix = `${threadId ?? DEFAULT_SESSION_ID}:${middlewareId}:`;
+      // A top-level run on a thread starts after this agent's earlier runs on
+      // it ended, so it reclaims sessions they leaked by throwing, being
+      // cancelled, or never resuming an interrupt (none reach `afterAgent`).
       if (threadId && runtime.configurable?.ls_agent_type !== "subagent") {
-        ReplSession.deleteThreadSessions(threadId);
+        ReplSession.deleteSessionsWithPrefix(prefix);
       }
-      return {
-        _quickjsSessionId: `${threadId ?? DEFAULT_SESSION_ID}:${crypto.randomUUID()}`,
-      };
+      return { _quickjsSessionId: `${prefix}${crypto.randomUUID()}` };
     },
     wrapModelCall: async (request, handler) => {
       const agentTools = (request.tools || []) as StructuredToolInterface[];
