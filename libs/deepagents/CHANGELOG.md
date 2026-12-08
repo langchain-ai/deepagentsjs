@@ -1,5 +1,15 @@
 # deepagents
 
+## 1.17.2
+
+### Patch Changes
+
+- [#1125](https://github.com/langchain-ai/deepagentsjs/pull/1125) [`680b097`](https://github.com/langchain-ai/deepagentsjs/commit/680b097afe19f813547ef8e539a9a5ac3d1a4061) Thanks [@sera-wi](https://github.com/sera-wi)! - Offloaded media keeps its `deepagents_blob` digest in the content block's `metadata` instead of a top-level key. References written by earlier versions still load.
+
+- [#1116](https://github.com/langchain-ai/deepagentsjs/pull/1116) [`c75cefa`](https://github.com/langchain-ai/deepagentsjs/commit/c75cefac3d616a631542f97b592229fdafdbae80) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - `read_file` now reads up to 1000 lines by default instead of 100, matching Python. Explicit `offset`/`limit` still apply, and the skills prompt no longer tells the model to pass `limit=1000`.
+
+- [#1132](https://github.com/langchain-ai/deepagentsjs/pull/1132) [`61b0f0e`](https://github.com/langchain-ai/deepagentsjs/commit/61b0f0e3519e4758ae3a1a1e03d7f3aa2eaaea21) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - GPT-6.1 Sol and Kimi K3.1 Pro (Fireworks) now use `task` and general-purpose subagent descriptions that reserve subagents for substantial, independent work. Harness profiles can now override the `task` tool description, with `{available_agents}` filled in with the subagent list.
+
 ## 1.17.1
 
 ### Patch Changes

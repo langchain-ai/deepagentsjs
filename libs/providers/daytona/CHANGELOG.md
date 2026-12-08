@@ -1,5 +1,11 @@
 # @langchain/daytona
 
+## 0.3.0
+
+### Minor Changes
+
+- [#1134](https://github.com/langchain-ai/deepagentsjs/pull/1134) [`216e825`](https://github.com/langchain-ai/deepagentsjs/commit/216e82584bdafc7b680003f6633c86615014d00d) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - fix(daytona): work with `@daytona/sdk` 2.x by calling its `v0` client, which keeps the API this provider used. `DaytonaSandbox.client` now returns that client. Breaking: custom API URLs are no longer supported, because SDK 2.x only connects to Daytona Cloud; setting `auth.apiUrl` or `DAYTONA_API_URL` to anything other than `https://app.daytona.io/api` now throws. The `target` region is now passed when each sandbox is created.
+
 ## 0.2.3
 
 ## 0.2.3-rc.0
