@@ -257,6 +257,8 @@ const SummarizationEventSchema = z.object({
   summaryMessage: z.instanceof(HumanMessage),
   /** Path where the conversation history was offloaded, or null if offload failed. */
   filePath: z.string().nullable(),
+  /** Whether to retain history across failed offloads; absent in legacy checkpoints. */
+  historyWritten: z.boolean().optional(),
 });
 
 /**
@@ -854,18 +856,13 @@ export function createSummarizationMiddleware(
     try {
       // Read existing content as raw bytes (no string decode needed)
       let existingBytes: Uint8Array | null = null;
-      if (!create && resolvedBackend.downloadFiles) {
-        try {
-          const responses = await resolvedBackend.downloadFiles([filePath]);
-          if (
-            responses.length > 0 &&
-            responses[0].content &&
-            !responses[0].error
-          ) {
-            existingBytes = responses[0].content;
-          }
-        } catch {
-          // File doesn't exist yet, that's fine
+      if (!create) {
+        const [response] =
+          (await resolvedBackend.downloadFiles?.([filePath])) ?? [];
+        if (response?.content && !response.error) {
+          existingBytes = response.content;
+        } else if (response?.error !== "file_not_found") {
+          throw new Error(response?.error ?? "No history content returned");
         }
       }
 
@@ -1090,18 +1087,17 @@ export function createSummarizationMiddleware(
       }
     }
 
-    const previousEvent = request.state._summarizationEvent;
-    const previousCutoffIndex =
-      previousEvent != null
-        ? (previousEvent as SummarizationEvent).cutoffIndex
-        : undefined;
+    const previousEvent = request.state._summarizationEvent as
+      | SummarizationEvent
+      | undefined;
+    const previousCutoffIndex = previousEvent?.cutoffIndex;
 
     const persistedId = request.state._summarizationSessionId;
     const existingId = typeof persistedId === "string" ? persistedId : "";
     const sessionId = existingId || `session_${crypto.randomUUID()}`;
     const history = {
       path: `${historyPathPrefix}/${sessionId}.md`,
-      create: !existingId,
+      create: !previousEvent || previousEvent.historyWritten === false,
     };
 
     const { summaryMessage, filePath, stateCutoffIndex } =
@@ -1164,6 +1160,8 @@ export function createSummarizationMiddleware(
           cutoffIndex: finalStateCutoffIndex,
           summaryMessage: finalSummaryMessage,
           filePath: finalFilePath,
+          historyWritten:
+            !history.create || filePath !== null || finalFilePath !== null,
         } satisfies SummarizationEvent,
         _summarizationSessionId: sessionId,
       },

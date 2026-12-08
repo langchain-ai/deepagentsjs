@@ -801,6 +801,68 @@ describe("createSummarizationMiddleware", () => {
         undefined,
       );
       expect(edit.mock.calls[0][2].startsWith(existing)).toBe(true);
+
+      const nextMessages = [
+        ...messages,
+        ...messages.map((_, i) => new HumanMessage(`Later ${i}`)),
+      ];
+      download.mockRejectedValueOnce(new Error("Temporary download failure"));
+      const { result: failedAppend } = await callWrapModelCall(middleware, {
+        ...next.update,
+        messages: [...messages, ...nextMessages],
+      });
+      expect(failedAppend.update._summarizationEvent.filePath).toBeNull();
+      expect(write).toHaveBeenCalledTimes(2);
+
+      const appended = edit.mock.calls[0][2];
+      download.mockResolvedValueOnce([
+        { path, content: new TextEncoder().encode(appended), error: null },
+      ]);
+      const { result: recovered } = await callWrapModelCall(middleware, {
+        ...failedAppend.update,
+        messages: [...messages, ...nextMessages, ...messages],
+      });
+      expect(recovered.update._summarizationEvent.filePath).toBe(path);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(edit.mock.calls[1][2].startsWith(appended)).toBe(true);
+      expect(write).toHaveBeenCalledTimes(2);
+    });
+
+    it("writes directly for a pre-seeded session ID and retries a failed first write without downloading", async () => {
+      const mockBackend = createMockBackend();
+      const download = vi.spyOn(mockBackend, "downloadFiles");
+      const write = vi
+        .spyOn(mockBackend, "write")
+        .mockResolvedValueOnce({ error: "Temporary write failure" });
+      const middleware = createSummarizationMiddleware({
+        model: "gpt-4o-mini",
+        backend: mockBackend,
+        trigger: { type: "messages", value: 5 },
+        keep: { type: "messages", value: 2 },
+      });
+      const messages = Array.from(
+        { length: 10 },
+        (_, i) => new HumanMessage(`Message ${i}`),
+      );
+      const sessionId = "session_deadbeef";
+      const path = `/conversation_history/${sessionId}.md`;
+      const { result: first } = await callWrapModelCall(middleware, {
+        messages,
+        _summarizationSessionId: sessionId,
+      });
+      expect(first.update._summarizationEvent.filePath).toBeNull();
+      expect(first.update._summarizationSessionId).toBe(sessionId);
+
+      const { result: retry } = await callWrapModelCall(middleware, {
+        ...first.update,
+        messages: [...messages, ...messages],
+      });
+      expect(retry.update._summarizationEvent.filePath).toBe(path);
+      expect(write.mock.calls.map(([filePath]) => filePath)).toEqual([
+        path,
+        path,
+      ]);
+      expect(download).not.toHaveBeenCalled();
     });
   });
 
