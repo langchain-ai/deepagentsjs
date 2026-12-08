@@ -383,36 +383,12 @@ export function createSummarizationMiddleware(
     }
   }
 
-  // Session ID for this middleware instance (fallback if no thread_id)
-  let sessionId: string | null = null;
-
   // Calibration multiplier for token estimation. countTokensApproximately
   // can significantly undercount (e.g. it ignores tool_use content blocks,
   // JSON structural overhead). After a ContextOverflowError we learn the
   // gap between estimated and actual tokens and adjust future comparisons
   // so proactive summarization fires before the hard limit is hit.
   let tokenEstimationMultiplier = 1.0;
-
-  /**
-   * Get or create session ID for history file naming.
-   */
-  function getSessionId(state: Record<string, unknown>): string {
-    if (state._summarizationSessionId) {
-      return state._summarizationSessionId as string;
-    }
-    if (!sessionId) {
-      sessionId = `session_${crypto.randomUUID().substring(0, 8)}`;
-    }
-    return sessionId;
-  }
-
-  /**
-   * Get the history file path.
-   */
-  function getHistoryPath(state: Record<string, unknown>): string {
-    const id = getSessionId(state);
-    return `${historyPathPrefix}/${id}.md`;
-  }
 
   /**
    * Cached resolved model to avoid repeated initChatModel calls
@@ -867,9 +843,8 @@ export function createSummarizationMiddleware(
   async function offloadToBackend(
     resolvedBackend: BackendProtocolV2,
     messages: BaseMessage[],
-    state: Record<string, unknown>,
+    { path: filePath, create }: { path: string; create: boolean },
   ): Promise<string | null> {
-    const filePath = getHistoryPath(state);
     const filteredMessages = filterSummaryMessages(messages);
 
     const timestamp = new Date().toISOString();
@@ -879,7 +854,7 @@ export function createSummarizationMiddleware(
     try {
       // Read existing content as raw bytes (no string decode needed)
       let existingBytes: Uint8Array | null = null;
-      if (resolvedBackend.downloadFiles) {
+      if (!create && resolvedBackend.downloadFiles) {
         try {
           const responses = await resolvedBackend.downloadFiles([filePath]);
           if (
@@ -1016,6 +991,7 @@ export function createSummarizationMiddleware(
     state: Record<string, unknown>,
     previousCutoffIndex: number | undefined,
     cutoffIndex: number,
+    history: { path: string; create: boolean },
   ): Promise<{
     summaryMessage: HumanMessage;
     filePath: string | null;
@@ -1025,7 +1001,7 @@ export function createSummarizationMiddleware(
     const filePath = await offloadToBackend(
       resolvedBackend,
       messagesToSummarize,
-      state,
+      history,
     );
 
     if (filePath === null) {
@@ -1120,6 +1096,14 @@ export function createSummarizationMiddleware(
         ? (previousEvent as SummarizationEvent).cutoffIndex
         : undefined;
 
+    const persistedId = request.state._summarizationSessionId;
+    const existingId = typeof persistedId === "string" ? persistedId : "";
+    const sessionId = existingId || `session_${crypto.randomUUID()}`;
+    const history = {
+      path: `${historyPathPrefix}/${sessionId}.md`,
+      create: !existingId,
+    };
+
     const { summaryMessage, filePath, stateCutoffIndex } =
       await summarizeMessages(
         messagesToSummarize,
@@ -1127,6 +1111,7 @@ export function createSummarizationMiddleware(
         request.state,
         previousCutoffIndex,
         cutoffIndex,
+        history,
       );
 
     let modifiedMessages = [summaryMessage, ...preservedMessages];
@@ -1161,6 +1146,7 @@ export function createSummarizationMiddleware(
         request.state,
         previousCutoffIndex,
         truncatedMessages.length,
+        { ...history, create: history.create && filePath === null },
       );
 
       finalSummaryMessage = reSumResult.summaryMessage;
@@ -1179,7 +1165,7 @@ export function createSummarizationMiddleware(
           summaryMessage: finalSummaryMessage,
           filePath: finalFilePath,
         } satisfies SummarizationEvent,
-        _summarizationSessionId: getSessionId(request.state),
+        _summarizationSessionId: sessionId,
       },
     });
   }
