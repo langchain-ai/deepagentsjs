@@ -676,6 +676,16 @@ describe("BaseSandbox", () => {
       expect(sandbox.executedCommands[0]).toContain("grep");
     });
 
+    it("should pass -i to grep when ignoreCase is set", async () => {
+      const sandbox = new MockSandbox();
+
+      await sandbox.grep("hello", "/", null, null, { ignoreCase: true });
+      await sandbox.grep("hello", "/", "*.txt", null, { ignoreCase: true });
+
+      expect(sandbox.executedCommands[0]).toContain("grep -rHnFi ");
+      expect(sandbox.executedCommands[1]).toContain("grep -HnFi ");
+    });
+
     it("should return empty matches array for no matches", async () => {
       const sandbox = new MockSandbox();
       sandbox.execute = vi.fn().mockResolvedValue({

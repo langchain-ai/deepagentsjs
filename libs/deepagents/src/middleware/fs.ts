@@ -423,13 +423,20 @@ export const GREP_TRUNCATION_NOTE =
 export const GREP_LINE_CHAR_LIMIT = 2000;
 
 /**
- * Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`,
- * falling back to the head of the line when `pattern` isn't found in it.
+ * Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`
+ * (matched case-insensitively when `ignoreCase` is set), falling back to the
+ * head of the line when `pattern` isn't found in it.
  */
-function clipGrepLine(text: string, pattern: string): string {
+function clipGrepLine(
+  text: string,
+  pattern: string,
+  ignoreCase: boolean = false,
+): string {
   if (text.length <= GREP_LINE_CHAR_LIMIT) return text;
-  const center =
-    Math.max(text.indexOf(pattern), 0) + Math.floor(pattern.length / 2);
+  const index = ignoreCase
+    ? text.toLowerCase().indexOf(pattern.toLowerCase())
+    : text.indexOf(pattern);
+  const center = Math.max(index, 0) + Math.floor(pattern.length / 2);
   const start = Math.min(
     Math.max(center - GREP_LINE_CHAR_LIMIT / 2, 0),
     text.length - GREP_LINE_CHAR_LIMIT,
@@ -2017,7 +2024,15 @@ function createGrepTool(
         path = "/",
         glob = null,
         output_mode = "content",
+        ignore_case: ignoreCase = false,
       } = input;
+      if (ignoreCase && !resolvedBackend.supportsGrepIgnoreCase) {
+        return toolError(
+          runtime,
+          "grep",
+          "This backend doesn't support ignore_case. Search again without it.",
+        );
+      }
       const permission = await checkPermission(
         resolvedBackend,
         permissions,
@@ -2035,6 +2050,7 @@ function createGrepTool(
         permission.path,
         glob,
         maxCount,
+        { ignoreCase },
       );
 
       if (result.error) {
@@ -2054,7 +2070,10 @@ function createGrepTool(
       }
 
       const formatted = formatGrepMatches(
-        matches.map((m) => ({ ...m, text: clipGrepLine(m.text, pattern) })),
+        matches.map((m) => ({
+          ...m,
+          text: clipGrepLine(m.text, pattern, ignoreCase),
+        })),
         output_mode,
       );
       const truncated = truncateIfTooLong(formatted);
@@ -2103,6 +2122,14 @@ function createGrepTool(
           .default("content")
           .describe(
             "Output format: 'files_with_matches' lists matching file paths, 'content' shows matching lines (default), 'count' shows match counts per file",
+          ),
+        ignore_case: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            "Match the pattern case-insensitively. Use it when you don't know how the text " +
+              "is capitalized, such as terms in prose or documents you haven't read.",
           ),
       }),
     },

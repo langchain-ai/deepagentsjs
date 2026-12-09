@@ -876,9 +876,23 @@ export function grepSearchFiles(
 }
 
 /**
+ * Build a literal (non-regex) line matcher for `pattern`, case-insensitive
+ * when `ignoreCase` is set.
+ */
+export function literalLineMatcher(
+  pattern: string,
+  ignoreCase: boolean = false,
+): (line: string) => boolean {
+  if (!ignoreCase) return (line) => line.includes(pattern);
+  const needle = pattern.toLowerCase();
+  return (line) => line.toLowerCase().includes(needle);
+}
+
+/**
  * Return structured grep matches from an in-memory files mapping.
  *
- * Performs literal text search (not regex). Binary files are skipped.
+ * Performs literal text search (not regex), case-insensitive when
+ * `ignoreCase` is set. Binary files are skipped.
  * If `path` names an exact file, only that file is considered.
  * Returns an empty array when no matches are found or on invalid input.
  */
@@ -887,7 +901,9 @@ export function grepMatchesFromFiles(
   pattern: string,
   path: string | null = null,
   glob: string | null = null,
+  ignoreCase: boolean = false,
 ): GrepMatch[] {
+  const matchesLine = literalLineMatcher(pattern, ignoreCase);
   let filtered = filterFilesByPath(files, path);
   if (filtered === null) {
     return [];
@@ -914,8 +930,7 @@ export function grepMatchesFromFiles(
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const lineNum = i + 1;
-      // Simple substring search for literal matching
-      if (line.includes(pattern)) {
+      if (matchesLine(line)) {
         matches.push({ path: filePath, line: lineNum, text: line });
       }
     }
@@ -1079,9 +1094,15 @@ export function adaptBackendProtocol(
       if (typeof result === "string") return { content: result };
       return result as ReadResult;
     },
-    async grep(pattern, path, glob, maxCount): Promise<GrepResult> {
+    async grep(pattern, path, glob, maxCount, options): Promise<GrepResult> {
       const result = await ("grep" in backend
-        ? (backend as BackendProtocolV2).grep(pattern, path, glob, maxCount)
+        ? (backend as BackendProtocolV2).grep(
+            pattern,
+            path,
+            glob,
+            maxCount,
+            options,
+          )
         : (backend as BackendProtocolV1).grepRaw(pattern, path, glob));
       if (Array.isArray(result)) {
         return applyGrepMaxCount({ result: { matches: result }, maxCount });
@@ -1099,6 +1120,7 @@ export function adaptBackendProtocol(
   > = [
     ["routePrefixes", Array.isArray],
     ["backendKind", (value) => typeof value === "string"],
+    ["supportsGrepIgnoreCase", (value) => value === true],
   ];
   for (const [key, isValid] of identityMarkers) {
     const value = (backend as unknown as Record<string, unknown>)[key];

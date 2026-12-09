@@ -403,6 +403,8 @@ function performStringReplacement(
  * ```
  */
 export class VfsBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   /** Private reference to the VirtualFileSystem instance */
   #vfs?: VirtualFileSystem;
 
@@ -1000,6 +1002,7 @@ export class VfsBackend implements BackendProtocolV2 {
     searchPath: string = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
     this.#ensureInitialized();
 
@@ -1007,6 +1010,7 @@ export class VfsBackend implements BackendProtocolV2 {
     if (!resolvedPath || !this.instance.existsSync(resolvedPath)) {
       return { matches: [] };
     }
+    const needle = options.ignoreCase ? pattern.toLowerCase() : pattern;
 
     let rootStat: Stats;
     try {
@@ -1049,7 +1053,8 @@ export class VfsBackend implements BackendProtocolV2 {
 
       const lines = text.split("\n");
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i].includes(pattern)) {
+        const line = options.ignoreCase ? lines[i].toLowerCase() : lines[i];
+        if (line.includes(needle)) {
           matches.push({
             path: publicPath,
             line: i + 1,

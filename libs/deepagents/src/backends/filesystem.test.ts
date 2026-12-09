@@ -155,6 +155,31 @@ describe("FilesystemBackend", () => {
     expect(traversalError.error).toContain("Path traversal not allowed");
   });
 
+  it.each([
+    ["ripgrep", false],
+    ["fallback", true],
+  ])("grep ignoreCase matches any casing (%s)", async (_name, fallback) => {
+    await writeFile(path.join(tmpDir, "a.txt"), "Gmail\nGMAIL\nother");
+    const backend = new FilesystemBackend({
+      rootDir: tmpDir,
+      virtualMode: true,
+    });
+    if (fallback) {
+      vi.spyOn(
+        backend as unknown as { ripgrepSearch: () => Promise<null> },
+        "ripgrepSearch",
+      ).mockResolvedValue(null);
+    }
+
+    const exact = await backend.grep("gmail", "/");
+    const ignored = await backend.grep("gmail", "/", null, null, {
+      ignoreCase: true,
+    });
+
+    expect(exact.matches).toHaveLength(0);
+    expect(ignored.matches!.map((m) => m.line)).toEqual([1, 2]);
+  });
+
   it("should overwrite existing files in virtual mode", async () => {
     const root = tmpDir;
     await writeFile(path.join(root, "existing.txt"), "old content");

@@ -317,22 +317,25 @@ function parseReadOutput(
  * @param pattern - Literal string to search for (NOT regex).
  * @param searchPath - Base path to search in.
  * @param globPattern - Optional glob pattern to filter files.
+ * @param ignoreCase - Match the pattern case-insensitively (`grep -i`).
  */
 function buildGrepCommand(
   pattern: string,
   searchPath: string,
   globPattern: string | null,
+  ignoreCase: boolean,
 ): string {
   const patternEscaped = shellQuote(pattern);
   const searchPathQuoted = shellQuote(searchPath);
+  const flags = ignoreCase ? "HnFi" : "HnF";
 
   if (globPattern) {
     // Use find + grep for BusyBox compatibility (BusyBox grep lacks --include)
     const globEscaped = shellQuote(globPattern);
-    return `find -L ${searchPathQuoted} -type f -name ${globEscaped} -exec grep -HnF -e ${patternEscaped} {} + 2>/dev/null || true`;
+    return `find -L ${searchPathQuoted} -type f -name ${globEscaped} -exec grep -${flags} -e ${patternEscaped} {} + 2>/dev/null || true`;
   }
 
-  return `grep -rHnF -e ${patternEscaped} ${searchPathQuoted} 2>/dev/null || true`;
+  return `grep -r${flags} -e ${patternEscaped} ${searchPathQuoted} 2>/dev/null || true`;
 }
 
 /**
@@ -349,6 +352,8 @@ function buildGrepCommand(
 export abstract class BaseSandbox implements SandboxBackendProtocolV2 {
   /** Unique identifier for the sandbox backend */
   abstract readonly id: string;
+
+  readonly supportsGrepIgnoreCase = true;
 
   /**
    * Execute a command in the sandbox.
@@ -504,6 +509,7 @@ export abstract class BaseSandbox implements SandboxBackendProtocolV2 {
    * @param pattern - Literal string to search for (NOT regex).
    * @param path - Directory or file path to search in.
    * @param glob - Optional glob pattern to filter which files to search.
+   * @param options.ignoreCase - Match the pattern case-insensitively.
    * @returns List of GrepMatch dicts containing path, line number, and matched text.
    */
   async grep(
@@ -511,8 +517,14 @@ export abstract class BaseSandbox implements SandboxBackendProtocolV2 {
     path: string = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
-    const command = buildGrepCommand(pattern, path, glob);
+    const command = buildGrepCommand(
+      pattern,
+      path,
+      glob,
+      options.ignoreCase === true,
+    );
     const result = await this.execute(command);
 
     const output = result.output.trim();

@@ -119,6 +119,8 @@ function decodeUtf8(bytes: Uint8Array): string | undefined {
  * for the middleware to apply via Command.
  */
 export class StateBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   /** Class identity discriminant for {@link StateBackend.isInstance}. */
   readonly backendKind = "state" as const;
 
@@ -464,9 +466,16 @@ export class StateBackend implements BackendProtocolV2 {
     path: string = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): GrepResult {
     const files = this.files;
-    const result = grepMatchesFromFiles(files, pattern, path, glob);
+    const result = grepMatchesFromFiles(
+      files,
+      pattern,
+      path,
+      glob,
+      options.ignoreCase,
+    );
     return applyGrepMaxCount({ result: { matches: result }, maxCount });
   }
 

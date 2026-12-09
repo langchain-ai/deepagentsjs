@@ -36,6 +36,7 @@ import {
   checkEmptyContent,
   getMimeType,
   isTextMimeType,
+  literalLineMatcher,
   normalizeReadPagination,
   performStringReplacement,
 } from "./utils.js";
@@ -106,6 +107,8 @@ const MAX_SYMLINK_HOPS = 40;
  * as plain text, and metadata (timestamps) are derived from filesystem stats.
  */
 export class FilesystemBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   protected cwd: string;
   protected virtualMode: boolean;
   private maxFileSizeBytes: number;
@@ -907,6 +910,7 @@ export class FilesystemBackend implements BackendProtocolV2 {
    * @param glob - Optional glob pattern to filter which files to search.
    * @param maxCount - Optional cap on the total number of matches returned.
    *                   When the cap is hit, results are flagged `truncated: true`.
+   * @param options.ignoreCase - Match the pattern case-insensitively.
    * @returns List of GrepMatch dicts containing path, line number, and matched text.
    */
   async grep(
@@ -914,7 +918,9 @@ export class FilesystemBackend implements BackendProtocolV2 {
     dirPath: string = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
+    const ignoreCase = options.ignoreCase === true;
     // Resolve base path
     let baseFull: string;
     try {
@@ -933,9 +939,9 @@ export class FilesystemBackend implements BackendProtocolV2 {
     }
 
     // Try ripgrep first (with -F flag for literal search), fallback to substring search
-    let results = await this.ripgrepSearch(pattern, baseFull, glob);
+    let results = await this.ripgrepSearch(pattern, baseFull, glob, ignoreCase);
     if (results === null) {
-      results = await this.literalSearch(pattern, baseFull, glob);
+      results = await this.literalSearch(pattern, baseFull, glob, ignoreCase);
     }
 
     const matches: GrepMatch[] = [];
@@ -953,6 +959,7 @@ export class FilesystemBackend implements BackendProtocolV2 {
    * @param pattern - Literal string to search for (unescaped).
    * @param baseFull - Resolved base path to search in.
    * @param includeGlob - Optional glob pattern to filter files.
+   * @param ignoreCase - Match the pattern case-insensitively.
    * @returns Dict mapping file paths to list of (line_number, line_text) tuples.
    *          Returns null if ripgrep is unavailable or times out.
    */
@@ -960,10 +967,14 @@ export class FilesystemBackend implements BackendProtocolV2 {
     pattern: string,
     baseFull: string,
     includeGlob: string | null,
+    ignoreCase: boolean,
   ): Promise<Record<string, Array<[number, string]>> | null> {
     return new Promise((resolve) => {
       // -F enables fixed-string (literal) mode
       const args = ["--json", "-F"];
+      if (ignoreCase) {
+        args.push("-i");
+      }
       if (includeGlob) {
         args.push("--glob", includeGlob);
       }
@@ -1040,14 +1051,17 @@ export class FilesystemBackend implements BackendProtocolV2 {
    * @param pattern - Literal string to search for.
    * @param baseFull - Resolved base path to search in.
    * @param includeGlob - Optional glob pattern to filter files by name.
+   * @param ignoreCase - Match the pattern case-insensitively.
    * @returns Dict mapping file paths to list of (line_number, line_text) tuples.
    */
   private async literalSearch(
     pattern: string,
     baseFull: string,
     includeGlob: string | null,
+    ignoreCase: boolean,
   ): Promise<Record<string, Array<[number, string]>>> {
     const results: Record<string, Array<[number, string]>> = {};
+    const matchesLine = literalLineMatcher(pattern, ignoreCase);
     const stat = await fs.stat(baseFull);
     const root = stat.isDirectory() ? baseFull : path.dirname(baseFull);
 
@@ -1092,8 +1106,7 @@ export class FilesystemBackend implements BackendProtocolV2 {
 
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
-          // Simple substring search for literal matching
-          if (line.includes(pattern)) {
+          if (matchesLine(line)) {
             let virtPath: string;
             if (this.virtualMode) {
               try {
