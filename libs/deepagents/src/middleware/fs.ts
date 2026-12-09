@@ -416,6 +416,14 @@ export const GREP_TRUNCATION_NOTE =
   "specific pattern or a narrower path), or raise max_count, to see the rest.";
 
 /**
+ * Appended to grep results when `ignore_case` was requested but the backend
+ * doesn't support it.
+ */
+export const GREP_CASE_SENSITIVE_NOTE =
+  "Note: this backend doesn't support ignore_case, so the search was " +
+  "case-sensitive. Retry with other capitalizations of the pattern.";
+
+/**
  * Characters of a grep line shown to the model. Longer lines (minified JSON,
  * offloaded tool results) show a window around the match instead, so one hit
  * can't return the whole line.
@@ -2109,8 +2117,13 @@ function createGrepTool(
         (m) => m.path,
       );
 
+      // The backend can't fold case, so say the search was case-sensitive
+      // rather than let a miss read as "not there".
+      const caseNote =
+        ignoreCase && !foldCase ? `\n\n${GREP_CASE_SENSITIVE_NOTE}` : "";
+
       if (matches.length === 0) {
-        return `No matches found for pattern '${pattern}'`;
+        return `No matches found for pattern '${pattern}'${caseNote}`;
       }
 
       const formatted = formatGrepMatches(
@@ -2127,7 +2140,7 @@ function createGrepTool(
       if (result.truncated) {
         content += `\n\n${GREP_TRUNCATION_NOTE}`;
       }
-      return content;
+      return content + caseNote;
     },
     {
       name: "grep",

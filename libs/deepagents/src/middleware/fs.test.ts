@@ -4,6 +4,7 @@ import {
   type FilesRecord,
   type FilesRecordUpdate,
   createFilesystemMiddleware,
+  GREP_CASE_SENSITIVE_NOTE,
   NUM_CHARS_PER_TOKEN,
   TOOLS_EXCLUDED_FROM_EVICTION,
 } from "./fs.js";
@@ -2186,7 +2187,7 @@ describe("createFilesystemMiddleware", () => {
       const grepTool = middleware.tools!.find(
         (t: any) => t.name === "grep",
       ) as any;
-      await grepTool.invoke({
+      const result = await grepTool.invoke({
         pattern: "needle",
         path: "/",
         ignore_case: true,
@@ -2199,6 +2200,8 @@ describe("createFilesystemMiddleware", () => {
         1000,
         undefined,
       );
+      expect(result).toContain("No matches found");
+      expect(result).toContain(GREP_CASE_SENSITIVE_NOTE);
     });
 
     it("grep tool offers ignore_case only when the backend supports it", () => {
