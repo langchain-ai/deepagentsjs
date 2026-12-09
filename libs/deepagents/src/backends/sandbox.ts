@@ -353,7 +353,13 @@ export abstract class BaseSandbox implements SandboxBackendProtocolV2 {
   /** Unique identifier for the sandbox backend */
   abstract readonly id: string;
 
-  readonly supportsGrepIgnoreCase = true;
+  /**
+   * True while `grep` is the built-in implementation. Subclasses that override
+   * `grep` must handle `options.ignoreCase` and override this to opt in.
+   */
+  get supportsGrepIgnoreCase(): boolean {
+    return this.grep === BaseSandbox.prototype.grep;
+  }
 
   /**
    * Execute a command in the sandbox.

@@ -686,6 +686,17 @@ describe("BaseSandbox", () => {
       expect(sandbox.executedCommands[1]).toContain("grep -HnFi ");
     });
 
+    it("should only claim ignoreCase support for the built-in grep", () => {
+      class CustomGrepSandbox extends MockSandbox {
+        async grep() {
+          return { matches: [] };
+        }
+      }
+
+      expect(new MockSandbox().supportsGrepIgnoreCase).toBe(true);
+      expect(new CustomGrepSandbox().supportsGrepIgnoreCase).toBe(false);
+    });
+
     it("should return empty matches array for no matches", async () => {
       const sandbox = new MockSandbox();
       sandbox.execute = vi.fn().mockResolvedValue({
