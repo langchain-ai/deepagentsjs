@@ -37,6 +37,11 @@ import { VirtualFileSystem } from "node-vfs-polyfill";
 
 import { VfsSandboxError, type VfsBackendOptions } from "./types.js";
 
+/** Full Unicode case folding, like Python's `str.casefold`. */
+function foldCase(text: string): string {
+  return text.toUpperCase().toLowerCase();
+}
+
 const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -1010,7 +1015,7 @@ export class VfsBackend implements BackendProtocolV2 {
     if (!resolvedPath || !this.instance.existsSync(resolvedPath)) {
       return { matches: [] };
     }
-    const needle = options.ignoreCase ? pattern.toLowerCase() : pattern;
+    const needle = options.ignoreCase ? foldCase(pattern) : pattern;
 
     let rootStat: Stats;
     try {
@@ -1053,7 +1058,7 @@ export class VfsBackend implements BackendProtocolV2 {
 
       const lines = text.split("\n");
       for (let i = 0; i < lines.length; i++) {
-        const line = options.ignoreCase ? lines[i].toLowerCase() : lines[i];
+        const line = options.ignoreCase ? foldCase(lines[i]) : lines[i];
         if (line.includes(needle)) {
           matches.push({
             path: publicPath,

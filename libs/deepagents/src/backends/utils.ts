@@ -876,6 +876,14 @@ export function grepSearchFiles(
 }
 
 /**
+ * Full Unicode case folding, like Python's `str.casefold` (e.g. "ß" and "SS"
+ * both fold to "ss").
+ */
+function foldCase(text: string): string {
+  return text.toUpperCase().toLowerCase();
+}
+
+/**
  * Build a literal (non-regex) line matcher for `pattern`, case-insensitive
  * when `ignoreCase` is set.
  */
@@ -884,8 +892,8 @@ export function literalLineMatcher(
   ignoreCase: boolean = false,
 ): (line: string) => boolean {
   if (!ignoreCase) return (line) => line.includes(pattern);
-  const needle = pattern.toLowerCase();
-  return (line) => line.toLowerCase().includes(needle);
+  const needle = foldCase(pattern);
+  return (line) => foldCase(line).includes(needle);
 }
 
 /**

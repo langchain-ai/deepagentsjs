@@ -410,6 +410,20 @@ describe("StateBackend", () => {
     expect(result.matches!.map((m) => m.line)).toEqual([1, 2]);
   });
 
+  it("should fold case fully with ignoreCase", () => {
+    const { state, runtime } = makeConfig();
+    const backend = new StateBackend(runtime);
+    Object.assign(
+      state.files,
+      backend.write("/a.txt", "Die Straße\nDIE STRASSE").filesUpdate!,
+    );
+
+    const result = backend.grep("strasse", "/", null, null, {
+      ignoreCase: true,
+    });
+    expect(result.matches!.map((m) => m.line)).toEqual([1, 2]);
+  });
+
   it("should return ReadRawResult with v2 shape from readRaw", () => {
     const { state, runtime } = makeConfig();
     const backend = new StateBackend(runtime);

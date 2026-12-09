@@ -1252,37 +1252,29 @@ describe("CompositeBackend", () => {
       );
     });
 
-    it("forwards ignoreCase to every backend it searches", async () => {
+    it("forwards ignoreCase only to backends that support it", async () => {
       const defaultBackend = makeGrepBackend([]);
-      const routedBackend = makeGrepBackend([]);
+      const routedBackend = {
+        ...makeGrepBackend([]),
+        supportsGrepIgnoreCase: true,
+      };
       const composite = new CompositeBackend(defaultBackend, {
         "/memories/": routedBackend,
       });
 
       await composite.grep("hit", "/", null, null, { ignoreCase: true });
 
-      expect(defaultBackend.grep).toHaveBeenCalledWith("hit", "/", null, null, {
-        ignoreCase: true,
-      });
+      expect(composite.supportsGrepIgnoreCase).toBe(true);
+      expect(defaultBackend.grep).toHaveBeenCalledWith(
+        "hit",
+        "/",
+        null,
+        null,
+        undefined,
+      );
       expect(routedBackend.grep).toHaveBeenCalledWith("hit", "/", null, null, {
         ignoreCase: true,
       });
-    });
-
-    it("supports ignoreCase only when every backend does", () => {
-      const supported = {
-        ...makeGrepBackend([]),
-        supportsGrepIgnoreCase: true,
-      };
-
-      expect(
-        new CompositeBackend(supported, { "/memories/": supported })
-          .supportsGrepIgnoreCase,
-      ).toBe(true);
-      expect(
-        new CompositeBackend(supported, { "/memories/": makeGrepBackend([]) })
-          .supportsGrepIgnoreCase,
-      ).toBe(false);
     });
 
     it("short-circuits remaining routes once the budget is exhausted", async () => {
