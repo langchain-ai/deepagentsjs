@@ -1,5 +1,11 @@
 # @langchain/daytona
 
+## 0.3.1
+
+### Patch Changes
+
+- [#1131](https://github.com/langchain-ai/deepagentsjs/pull/1131) [`27e0f54`](https://github.com/langchain-ai/deepagentsjs/commit/27e0f54490a76fb6a6bad7bee19d324affd51c37) Thanks [@robin-agent](https://github.com/apps/robin-agent)! - Declare Node.js 22.15.0 as the minimum supported version to match the Daytona SDK.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # deepagents
 
+## 1.17.3
+
+### Patch Changes
+
+- [#1143](https://github.com/langchain-ai/deepagentsjs/pull/1143) [`20d3ecd`](https://github.com/langchain-ai/deepagentsjs/commit/20d3ecd9d9b6fb056c5b72727e13f2b6eeaf64ea) Thanks [@hntrl](https://github.com/hntrl)! - Add an `ignore_case` option to the `grep` tool for case-insensitive literal search. Backends take it as `grep(pattern, path, glob, maxCount, { ignoreCase })` and declare support with `supportsGrepIgnoreCase`. Every built-in backend supports it. The tool offers `ignore_case` only when its backend supports it, and `CompositeBackend` forwards it only to routes that do; other searches stay case-sensitive. A `BaseSandbox` subclass that overrides `grep` has to handle `options.ignoreCase` and override `supportsGrepIgnoreCase` to opt in.
+
+- [#1136](https://github.com/langchain-ai/deepagentsjs/pull/1136) [`147e3fc`](https://github.com/langchain-ai/deepagentsjs/commit/147e3fc9c89adf1a7adf4b97c0ed7fd599db4311) Thanks [@hntrl](https://github.com/hntrl)! - Write the first summarization history file without trying to download it first. Later summaries still append to the same session's history.
+
 ## 1.17.2
 
 ### Patch Changes
