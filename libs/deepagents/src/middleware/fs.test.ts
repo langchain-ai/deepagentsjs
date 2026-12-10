@@ -4,6 +4,7 @@ import {
   type FilesRecord,
   type FilesRecordUpdate,
   createFilesystemMiddleware,
+  GREP_CASE_SENSITIVE_NOTE,
   NUM_CHARS_PER_TOKEN,
   TOOLS_EXCLUDED_FROM_EVICTION,
 } from "./fs.js";
@@ -1337,7 +1338,7 @@ describe("createFilesystemMiddleware", () => {
       const result = await readFileTool!.invoke({ file_path: "/large.txt" });
 
       expect((result as any)[0].text).toContain(
-        "@@ lines 1-100 of 1450 | next offset 100 @@",
+        "@@ lines 1-1000 of 1450 | next offset 1000 @@",
       );
     });
 
@@ -2133,6 +2134,91 @@ describe("createFilesystemMiddleware", () => {
       expect(result.length).toBeLessThan(3000);
     });
 
+    it("grep tool ignore_case searches case-insensitively and clips around the match", async () => {
+      const line =
+        '{"k": "v"}, '.repeat(8000) +
+        '{"Order_ID": "abc-123"}, ' +
+        '{"k": "v"}, '.repeat(8000);
+      const mockBackend = {
+        ...createMockBackend(),
+        supportsGrepIgnoreCase: true,
+      } as BackendProtocolV2;
+      mockBackend.grep = vi.fn().mockResolvedValue({
+        matches: [{ path: "/large_tool_results/call_1", line: 1, text: line }],
+      });
+
+      const state = { messages: [], files: {} };
+      vi.mocked(getCurrentTaskInput).mockReturnValue(state);
+
+      const middleware = createFilesystemMiddleware({
+        backend: () => mockBackend,
+      });
+
+      const grepTool = middleware.tools!.find(
+        (t: any) => t.name === "grep",
+      ) as any;
+      const result = await grepTool.invoke({
+        pattern: "order_id",
+        path: "/",
+        ignore_case: true,
+      });
+
+      expect(mockBackend.grep).toHaveBeenCalledWith(
+        "order_id",
+        "/",
+        null,
+        1000,
+        { ignoreCase: true },
+      );
+      expect(result).toContain('"Order_ID": "abc-123"');
+      expect(result.length).toBeLessThan(3000);
+    });
+
+    it("grep tool searches case-sensitively when the backend doesn't support ignore_case", async () => {
+      const mockBackend = createMockBackend();
+
+      const state = { messages: [], files: {} };
+      vi.mocked(getCurrentTaskInput).mockReturnValue(state);
+
+      const middleware = createFilesystemMiddleware({
+        backend: () => mockBackend,
+      });
+
+      const grepTool = middleware.tools!.find(
+        (t: any) => t.name === "grep",
+      ) as any;
+      const result = await grepTool.invoke({
+        pattern: "needle",
+        path: "/",
+        ignore_case: true,
+      });
+
+      expect(mockBackend.grep).toHaveBeenCalledWith(
+        "needle",
+        "/",
+        null,
+        1000,
+        undefined,
+      );
+      expect(result).toContain("No matches found");
+      expect(result).toContain(GREP_CASE_SENSITIVE_NOTE);
+    });
+
+    it("grep tool offers ignore_case only when the backend supports it", () => {
+      const grepArgs = (backend: any) => {
+        const middleware = createFilesystemMiddleware({ backend });
+        const grepTool = middleware.tools!.find(
+          (t: any) => t.name === "grep",
+        ) as any;
+        return Object.keys(grepTool.schema.shape);
+      };
+
+      expect(grepArgs(createMockBackend())).not.toContain("ignore_case");
+      expect(
+        grepArgs({ ...createMockBackend(), supportsGrepIgnoreCase: true }),
+      ).toContain("ignore_case");
+    });
+
     it("grep tool should return error message when backend returns an error", async () => {
       const mockBackend = createMockBackend();
       mockBackend.grep = vi
@@ -2193,7 +2279,13 @@ describe("createFilesystemMiddleware", () => {
       ) as any;
       await grepTool.invoke({ pattern: "needle", path: "/" });
 
-      expect(mockBackend.grep).toHaveBeenCalledWith("needle", "/", null, 25);
+      expect(mockBackend.grep).toHaveBeenCalledWith(
+        "needle",
+        "/",
+        null,
+        25,
+        undefined,
+      );
     });
 
     it("grep tool defaults grepMaxCount to 1000", async () => {
@@ -2212,7 +2304,13 @@ describe("createFilesystemMiddleware", () => {
       ) as any;
       await grepTool.invoke({ pattern: "needle", path: "/" });
 
-      expect(mockBackend.grep).toHaveBeenCalledWith("needle", "/", null, 1000);
+      expect(mockBackend.grep).toHaveBeenCalledWith(
+        "needle",
+        "/",
+        null,
+        1000,
+        undefined,
+      );
     });
 
     it("grep tool max_count arg overrides the configured default", async () => {
@@ -2232,7 +2330,13 @@ describe("createFilesystemMiddleware", () => {
       ) as any;
       await grepTool.invoke({ pattern: "needle", path: "/", max_count: 5 });
 
-      expect(mockBackend.grep).toHaveBeenCalledWith("needle", "/", null, 5);
+      expect(mockBackend.grep).toHaveBeenCalledWith(
+        "needle",
+        "/",
+        null,
+        5,
+        undefined,
+      );
     });
 
     it("grep tool coerces a stringified max_count arg to a number", async () => {
@@ -2251,7 +2355,13 @@ describe("createFilesystemMiddleware", () => {
       ) as any;
       await grepTool.invoke({ pattern: "needle", path: "/", max_count: "5" });
 
-      expect(mockBackend.grep).toHaveBeenCalledWith("needle", "/", null, 5);
+      expect(mockBackend.grep).toHaveBeenCalledWith(
+        "needle",
+        "/",
+        null,
+        5,
+        undefined,
+      );
     });
 
     it("grep tool appends the truncation note when the backend flags truncated", async () => {

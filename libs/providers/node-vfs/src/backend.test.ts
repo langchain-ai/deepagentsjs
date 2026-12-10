@@ -87,6 +87,22 @@ describe("VfsBackend", () => {
     });
   });
 
+  describe("grep", () => {
+    it("should match any casing with ignoreCase", async () => {
+      sandbox = await VfsBackend.create({
+        initialFiles: { "/a.txt": "Gmail\nGMAIL\nother" },
+      });
+
+      const exact = await sandbox.grep("gmail", "/");
+      const ignored = await sandbox.grep("gmail", "/", null, null, {
+        ignoreCase: true,
+      });
+
+      expect(exact.matches).toHaveLength(0);
+      expect(ignored.matches!.map((m) => m.line)).toEqual([1, 2]);
+    });
+  });
+
   describe("uploadFiles", () => {
     beforeEach(async () => {
       sandbox = await VfsBackend.create();

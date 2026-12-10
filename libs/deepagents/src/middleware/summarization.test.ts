@@ -6,8 +6,10 @@ import {
   getNotificationMetadata,
 } from "@langchain/core/messages";
 import type { BaseMessage } from "@langchain/core/messages";
+import { fakeModel } from "@langchain/core/testing";
 import { isCommand } from "@langchain/langgraph";
 import { ContextOverflowError } from "@langchain/core/errors";
+import { createAgent } from "langchain";
 import {
   createSummarizationMiddleware,
   type SummarizationEvent,
@@ -742,8 +744,11 @@ describe("createSummarizationMiddleware", () => {
       expect(event.filePath).not.toBeNull();
     });
 
-    it("should track session ID in Command update", async () => {
+    it("writes new history without downloading and appends for a persisted session", async () => {
       const mockBackend = createMockBackend();
+      const download = vi.spyOn(mockBackend, "downloadFiles");
+      const write = vi.spyOn(mockBackend, "write");
+      const edit = vi.spyOn(mockBackend, "edit");
       const middleware = createSummarizationMiddleware({
         model: "gpt-4o-mini",
         backend: mockBackend,
@@ -757,11 +762,107 @@ describe("createSummarizationMiddleware", () => {
       );
 
       const { result } = await callWrapModelCall(middleware, { messages });
-
       expect(isCommand(result)).toBe(true);
-      const cmd = result as any;
-      expect(cmd.update._summarizationSessionId).toBeDefined();
-      expect(typeof cmd.update._summarizationSessionId).toBe("string");
+      const { _summarizationSessionId, _summarizationEvent } = result.update;
+      const path = `/conversation_history/${_summarizationSessionId}.md`;
+      expect(_summarizationEvent.filePath).toBe(path);
+      expect(download).not.toHaveBeenCalled();
+      expect(write).toHaveBeenCalledWith(
+        path,
+        expect.stringContaining("Message 0"),
+      );
+
+      const { result: independent } = await callWrapModelCall(middleware, {
+        messages,
+      });
+      expect(independent.update._summarizationSessionId).not.toBe(
+        _summarizationSessionId,
+      );
+      expect(download).not.toHaveBeenCalled();
+
+      const existing = write.mock.calls[0][1];
+      download.mockResolvedValueOnce([
+        { path, content: new TextEncoder().encode(existing), error: null },
+      ]);
+      const { result: next } = await callWrapModelCall(middleware, {
+        messages: [
+          ...messages,
+          ...messages.map((_, i) => new HumanMessage(`Next ${i}`)),
+        ],
+        _summarizationSessionId,
+        _summarizationEvent,
+      });
+      expect(next.update._summarizationEvent.filePath).toBe(path);
+      expect(download).toHaveBeenCalledExactlyOnceWith([path]);
+      expect(edit).toHaveBeenCalledWith(
+        path,
+        existing,
+        expect.stringContaining("Next 0"),
+        undefined,
+      );
+      expect(edit.mock.calls[0][2].startsWith(existing)).toBe(true);
+
+      const nextMessages = [
+        ...messages,
+        ...messages.map((_, i) => new HumanMessage(`Later ${i}`)),
+      ];
+      download.mockRejectedValueOnce(new Error("Temporary download failure"));
+      const { result: failedAppend } = await callWrapModelCall(middleware, {
+        ...next.update,
+        messages: [...messages, ...nextMessages],
+      });
+      expect(failedAppend.update._summarizationEvent.filePath).toBeNull();
+      expect(write).toHaveBeenCalledTimes(2);
+
+      const appended = edit.mock.calls[0][2];
+      download.mockResolvedValueOnce([
+        { path, content: new TextEncoder().encode(appended), error: null },
+      ]);
+      const { result: recovered } = await callWrapModelCall(middleware, {
+        ...failedAppend.update,
+        messages: [...messages, ...nextMessages, ...messages],
+      });
+      expect(recovered.update._summarizationEvent.filePath).toBe(path);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(edit.mock.calls[1][2].startsWith(appended)).toBe(true);
+      expect(write).toHaveBeenCalledTimes(2);
+    });
+
+    it("writes directly for a pre-seeded session ID and retries a failed first write without downloading", async () => {
+      const mockBackend = createMockBackend();
+      const download = vi.spyOn(mockBackend, "downloadFiles");
+      const write = vi
+        .spyOn(mockBackend, "write")
+        .mockResolvedValueOnce({ error: "Temporary write failure" });
+      const middleware = createSummarizationMiddleware({
+        model: "gpt-4o-mini",
+        backend: mockBackend,
+        trigger: { type: "messages", value: 5 },
+        keep: { type: "messages", value: 2 },
+      });
+      const messages = Array.from(
+        { length: 10 },
+        (_, i) => new HumanMessage(`Message ${i}`),
+      );
+      const sessionId = "session_deadbeef";
+      const path = `/conversation_history/${sessionId}.md`;
+      const { result: first } = await callWrapModelCall(middleware, {
+        messages,
+        _summarizationSessionId: sessionId,
+      });
+      expect(first.update._summarizationEvent.filePath).toBeNull();
+      expect(first.update._summarizationSessionId).toBe(sessionId);
+
+      const { result: retry } = await callWrapModelCall(middleware, {
+        ...first.update,
+        messages: [...messages, ...messages],
+      });
+      expect(retry.update._summarizationEvent.filePath).toBe(path);
+      expect(write.mock.calls.map(([filePath]) => filePath)).toEqual([
+        path,
+        path,
+      ]);
+      expect(download).not.toHaveBeenCalled();
     });
   });
 
@@ -1013,6 +1114,16 @@ describe("createSummarizationMiddleware", () => {
 
     it("should re-summarize all messages when handler overflows after initial summarization", async () => {
       const mockBackend = createMockBackend();
+      const write = vi.spyOn(mockBackend, "write");
+      const edit = vi.spyOn(mockBackend, "edit");
+      const download = vi
+        .spyOn(mockBackend, "downloadFiles")
+        .mockImplementation(async ([path]) => {
+          const [, content] = write.mock.calls[0];
+          return [
+            { path, content: new TextEncoder().encode(content), error: null },
+          ];
+        });
       let callCount = 0;
 
       const mockModel = {
@@ -1058,6 +1169,16 @@ describe("createSummarizationMiddleware", () => {
       expect(capturedRequest!.messages).toHaveLength(1);
       expect(capturedRequest!.messages[0].content).toContain("summary");
       expect(callCount).toBe(3);
+      const [path, content] = write.mock.calls[0];
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(download).toHaveBeenCalledExactlyOnceWith([path]);
+      expect(edit).toHaveBeenCalledWith(
+        path,
+        content,
+        expect.stringContaining("Message 9"),
+        undefined,
+      );
+      expect(result.update._summarizationEvent.filePath).toBe(path);
     });
   });
 
@@ -1402,7 +1523,56 @@ describe("createSummarizationMiddleware", () => {
       expect(isCommand(result)).toBe(true);
       expect(capturedRequest).not.toBeNull();
       expect(invoke).toHaveBeenCalledTimes(1);
-      expect(invoke).toHaveBeenCalledWith(expect.any(Array));
+      expect(invoke).toHaveBeenCalledWith(expect.any(Array), {
+        tags: ["nostream"],
+      });
+    });
+  });
+
+  describe("streaming", () => {
+    it("keeps the summary model's output off the messages stream", async () => {
+      const reply = (messages: BaseMessage[]) =>
+        new AIMessage(
+          messages[0].text.startsWith("SUMMARIZE")
+            ? "private summary"
+            : "visible answer",
+        );
+      const model = fakeModel().respond(reply).respond(reply);
+
+      const agent = createAgent({
+        model,
+        tools: [],
+        middleware: [
+          createSummarizationMiddleware({
+            backend: createMockBackend(),
+            summaryPrompt: "SUMMARIZE {conversation}",
+            trigger: { type: "messages", value: 3 },
+            keep: { type: "messages", value: 1 },
+          }),
+        ],
+      });
+
+      const streamed: string[] = [];
+      for await (const [message] of await agent.stream(
+        {
+          messages: [
+            new HumanMessage("one"),
+            new AIMessage("two"),
+            new HumanMessage("three"),
+            new AIMessage("four"),
+            new HumanMessage("five"),
+          ],
+        },
+        { streamMode: "messages" },
+      )) {
+        streamed.push(message.text);
+      }
+
+      expect(
+        model.callCount,
+        "the summary call and the answer call both ran",
+      ).toBe(2);
+      expect(streamed).toEqual(["visible answer"]);
     });
   });
 });

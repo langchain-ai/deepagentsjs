@@ -28,6 +28,14 @@ import { adaptBackendProtocol, adaptSandboxProtocol } from "./utils.js";
 import { getRealpath, setRealpath } from "./realpath.js";
 import { getPin, setPin, type AuthorizeFn, type PinOptions } from "./pin.js";
 
+/** Drop `ignoreCase` for a backend that doesn't support it. */
+function grepOptionsFor(
+  backend: BackendProtocolV2,
+  options: { ignoreCase?: boolean } | undefined,
+): { ignoreCase?: boolean } | undefined {
+  return backend.supportsGrepIgnoreCase === true ? options : undefined;
+}
+
 /**
  * Backend that routes file operations to different backends based on path prefix.
  *
@@ -76,6 +84,8 @@ export class CompositeBackend implements BackendProtocolV2 {
   get id(): string {
     return isSandboxBackend(this.default) ? this.default.id : "";
   }
+
+  readonly supportsGrepIgnoreCase = true;
 
   /** Route prefixes registered on this backend, normalized to a trailing slash (e.g. `["/workspace/"]`). */
   get routePrefixes(): string[] {
@@ -309,12 +319,15 @@ export class CompositeBackend implements BackendProtocolV2 {
    * @param maxCount - Optional total cap on returned matches across all routed
    *                   backends. When the cap is reached, remaining routes are
    *                   short-circuited and the result is flagged `truncated: true`.
+   * @param options.ignoreCase - Forwarded to backends that support it; others
+   *                             search case-sensitively.
    */
   async grep(
     pattern: string,
     path: string | null = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options?: { ignoreCase?: boolean },
   ): Promise<GrepResult> {
     const searchPath = path || "/";
 
@@ -327,6 +340,7 @@ export class CompositeBackend implements BackendProtocolV2 {
           routeSearchPath || "/",
           glob,
           maxCount,
+          grepOptionsFor(backend, options),
         );
 
         if (raw.error) {
@@ -353,6 +367,7 @@ export class CompositeBackend implements BackendProtocolV2 {
       searchPath,
       glob,
       maxCount,
+      grepOptionsFor(this.default, options),
     );
 
     if (rawDefault.error) {
@@ -377,7 +392,13 @@ export class CompositeBackend implements BackendProtocolV2 {
         break;
       }
 
-      const raw = await backend.grep(pattern, "/", glob, remaining);
+      const raw = await backend.grep(
+        pattern,
+        "/",
+        glob,
+        remaining,
+        grepOptionsFor(backend, options),
+      );
 
       if (raw.error) {
         return raw;
