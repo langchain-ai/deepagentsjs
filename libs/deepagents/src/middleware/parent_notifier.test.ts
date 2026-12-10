@@ -43,16 +43,16 @@ function subagent(
 const ask = { messages: [new HumanMessage("Go.")] };
 
 describe("createParentNotifierMiddleware", () => {
-  let threadsGet: ReturnType<typeof vi.fn>;
+  let threadsSearch: ReturnType<typeof vi.fn>;
   let runsCreate: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     const client = new Client({ apiUrl: "http://localhost:1" });
-    threadsGet = vi
-      .spyOn(Object.getPrototypeOf(client.threads), "get")
-      .mockResolvedValue({ status: "idle" }) as unknown as ReturnType<
-      typeof vi.fn
-    >;
+    threadsSearch = vi
+      .spyOn(Object.getPrototypeOf(client.threads), "search")
+      .mockResolvedValue([
+        { thread_id: PARENT.thread_id, status: "idle" },
+      ]) as unknown as ReturnType<typeof vi.fn>;
     runsCreate = vi
       .spyOn(Object.getPrototypeOf(client.runs), "create")
       .mockResolvedValue({ run_id: "wake" }) as unknown as ReturnType<
@@ -67,7 +67,12 @@ describe("createParentNotifierMiddleware", () => {
   it("wakes an idle parent with the subagent's answer", async () => {
     await subagent().invoke(ask, taskRunConfig());
 
-    expect(threadsGet).toHaveBeenCalledWith("parent-thread");
+    expect(threadsSearch).toHaveBeenCalledWith({
+      ids: [PARENT.thread_id],
+      limit: 1,
+      select: ["thread_id", "status"],
+      signal: undefined,
+    });
     const [threadId, assistantId, payload] = runsCreate.mock.calls[0];
     expect([threadId, assistantId]).toEqual(["parent-thread", "lead"]);
     expect(payload.multitaskStrategy).toBe("reject");
@@ -96,7 +101,7 @@ describe("createParentNotifierMiddleware", () => {
       taskRunConfig({ deepagents_parent: undefined }),
     );
 
-    expect(threadsGet).not.toHaveBeenCalled();
+    expect(threadsSearch).not.toHaveBeenCalled();
   });
 
   it("leaves reporting to the top-level graph", async () => {
@@ -108,7 +113,7 @@ describe("createParentNotifierMiddleware", () => {
 
     await outer.invoke(ask, taskRunConfig());
 
-    expect(threadsGet).not.toHaveBeenCalled();
+    expect(threadsSearch).not.toHaveBeenCalled();
   });
 
   it("names the subagent as its parent knows it, and hands back the run's context", async () => {
@@ -127,7 +132,9 @@ describe("createParentNotifierMiddleware", () => {
   });
 
   it("doesn't start a run on a busy or paused parent", async () => {
-    threadsGet.mockResolvedValue({ status: "interrupted" });
+    threadsSearch.mockResolvedValue([
+      { thread_id: PARENT.thread_id, status: "interrupted" },
+    ]);
 
     await subagent().invoke(ask, taskRunConfig());
 
