@@ -6,6 +6,9 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "build": "tsdown",
     "clean": "rm -rf dist/ .tsdown/",

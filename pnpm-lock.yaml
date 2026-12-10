@@ -27,7 +27,7 @@ overrides:
   nanoid@<3.3.18: 3.3.18
   postcss@<=8.5.22: 8.5.23
   follow-redirects@<1.16.2: 1.16.2
-  tar@>=7.5.22 <8.0.0: 8.0.0
+  tar@>=7.5.22 <8.0.2: 8.0.2
   es-define-property: npm:@socketregistry/es-define-property@^1
   es-set-tostringtag: npm:@socketregistry/es-set-tostringtag@^1
   function-bind: npm:@socketregistry/function-bind@^1
@@ -3430,8 +3430,8 @@ packages:
     resolution: {integrity: sha512-PLvwBVHOkT+I3o03s88ZTNf9xid1+7kS5qGKxIXUsC8iEfpmvRYCzptLiajDcpbS8tVmMUlAFQk9NdgF1UUQWA==}
     engines: {node: '>=6'}
 
-  tar@8.0.0:
-    resolution: {integrity: sha512-tpXKQS/jFJRDHsrSWBJf4SFCS7R2L/l7yDlujqDVMtb/Vafxcix6pbpHRjAsWUC0MwUfgjo+LYcYwQEpxbGV5Q==}
+  tar@8.0.2:
+    resolution: {integrity: sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==}
     engines: {node: '>=22'}
 
   tinybench@6.2.5:
@@ -4111,7 +4111,7 @@ snapshots:
       pathe: 2.0.3
       shell-quote: 1.12.0
       socket.io-client: 4.8.4
-      tar: 8.0.0
+      tar: 8.0.2
       tinyglobby: 0.2.17
       tslib: 2.9.1
       ws: 8.23.1
@@ -5969,7 +5969,7 @@ snapshots:
 
   tapable@2.3.6: {}
 
-  tar@8.0.0: {}
+  tar@8.0.2: {}
 
   tinybench@6.2.5: {}
 
