@@ -416,6 +416,14 @@ export const GREP_TRUNCATION_NOTE =
   "specific pattern or a narrower path), or raise max_count, to see the rest.";
 
 /**
+ * Appended to grep results when `ignore_case` was requested but the backend
+ * doesn't support it.
+ */
+export const GREP_CASE_SENSITIVE_NOTE =
+  "Note: this backend doesn't support ignore_case, so the search was " +
+  "case-sensitive. Retry with other capitalizations of the pattern.";
+
+/**
  * Characters of a grep line shown to the model. Longer lines (minified JSON,
  * offloaded tool results) show a window around the match instead, so one hit
  * can't return the whole line.
@@ -423,13 +431,20 @@ export const GREP_TRUNCATION_NOTE =
 export const GREP_LINE_CHAR_LIMIT = 2000;
 
 /**
- * Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`,
- * falling back to the head of the line when `pattern` isn't found in it.
+ * Clip `text` to a `GREP_LINE_CHAR_LIMIT` window centered on `pattern`
+ * (matched case-insensitively when `ignoreCase` is set), falling back to the
+ * head of the line when `pattern` isn't found in it.
  */
-function clipGrepLine(text: string, pattern: string): string {
+function clipGrepLine(
+  text: string,
+  pattern: string,
+  ignoreCase: boolean = false,
+): string {
   if (text.length <= GREP_LINE_CHAR_LIMIT) return text;
-  const center =
-    Math.max(text.indexOf(pattern), 0) + Math.floor(pattern.length / 2);
+  const index = ignoreCase
+    ? text.toLowerCase().indexOf(pattern.toLowerCase())
+    : text.indexOf(pattern);
+  const center = Math.max(index, 0) + Math.floor(pattern.length / 2);
   const start = Math.min(
     Math.max(center - GREP_LINE_CHAR_LIMIT / 2, 0),
     text.length - GREP_LINE_CHAR_LIMIT,
@@ -2009,6 +2024,55 @@ function createGrepTool(
 ) {
   const { customDescription, permissions, includeExecution, grepMaxCount } =
     options;
+  const caseSensitiveSchema = z.object({
+    pattern: z
+      .string()
+      .describe("Literal text pattern to search for (not regex)"),
+    path: z
+      .string()
+      .optional()
+      .default("/")
+      .describe("Base path to search from (default: /)"),
+    glob: z
+      .string()
+      .optional()
+      .nullable()
+      .default(null)
+      .describe("Optional glob pattern to filter files (e.g., '*.py')"),
+    max_count: z.coerce
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .nullable()
+      .default(null)
+      .describe(
+        "Optional cap on the total number of matches returned across all files. " +
+          "Leave unset to use the configured default. When the cap is hit, results " +
+          "are truncated and a note says so; narrow the pattern or path to see the rest.",
+      ),
+    output_mode: z
+      .enum(["files_with_matches", "content", "count"])
+      .optional()
+      .default("content")
+      .describe(
+        "Output format: 'files_with_matches' lists matching file paths, 'content' shows matching lines (default), 'count' shows match counts per file",
+      ),
+  });
+  const schema = caseSensitiveSchema.extend({
+    ignore_case: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "Match the pattern case-insensitively. Use it when you don't know how the text " +
+          "is capitalized, such as terms in prose or documents you haven't read.",
+      ),
+  });
+  const offerIgnoreCase =
+    typeof backend === "function" ||
+    ("supportsGrepIgnoreCase" in backend &&
+      backend.supportsGrepIgnoreCase === true);
   return tool(
     async (input, runtime: ToolRuntime) => {
       const resolvedBackend = await resolveBackend(backend, runtime);
@@ -2018,6 +2082,9 @@ function createGrepTool(
         glob = null,
         output_mode = "content",
       } = input;
+      const ignoreCase = "ignore_case" in input && input.ignore_case === true;
+      const foldCase =
+        ignoreCase && resolvedBackend.supportsGrepIgnoreCase === true;
       const permission = await checkPermission(
         resolvedBackend,
         permissions,
@@ -2035,6 +2102,7 @@ function createGrepTool(
         permission.path,
         glob,
         maxCount,
+        foldCase ? { ignoreCase: true } : undefined,
       );
 
       if (result.error) {
@@ -2049,12 +2117,20 @@ function createGrepTool(
         (m) => m.path,
       );
 
+      // The backend can't fold case, so say the search was case-sensitive
+      // rather than let a miss read as "not there".
+      const caseNote =
+        ignoreCase && !foldCase ? `\n\n${GREP_CASE_SENSITIVE_NOTE}` : "";
+
       if (matches.length === 0) {
-        return `No matches found for pattern '${pattern}'`;
+        return `No matches found for pattern '${pattern}'${caseNote}`;
       }
 
       const formatted = formatGrepMatches(
-        matches.map((m) => ({ ...m, text: clipGrepLine(m.text, pattern) })),
+        matches.map((m) => ({
+          ...m,
+          text: clipGrepLine(m.text, pattern, foldCase),
+        })),
         output_mode,
       );
       const truncated = truncateIfTooLong(formatted);
@@ -2064,47 +2140,13 @@ function createGrepTool(
       if (result.truncated) {
         content += `\n\n${GREP_TRUNCATION_NOTE}`;
       }
-      return content;
+      return content + caseNote;
     },
     {
       name: "grep",
       description:
         customDescription || getGrepToolDescription(includeExecution),
-      schema: z.object({
-        pattern: z
-          .string()
-          .describe("Literal text pattern to search for (not regex)"),
-        path: z
-          .string()
-          .optional()
-          .default("/")
-          .describe("Base path to search from (default: /)"),
-        glob: z
-          .string()
-          .optional()
-          .nullable()
-          .default(null)
-          .describe("Optional glob pattern to filter files (e.g., '*.py')"),
-        max_count: z.coerce
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .nullable()
-          .default(null)
-          .describe(
-            "Optional cap on the total number of matches returned across all files. " +
-              "Leave unset to use the configured default. When the cap is hit, results " +
-              "are truncated and a note says so; narrow the pattern or path to see the rest.",
-          ),
-        output_mode: z
-          .enum(["files_with_matches", "content", "count"])
-          .optional()
-          .default("content")
-          .describe(
-            "Output format: 'files_with_matches' lists matching file paths, 'content' shows matching lines (default), 'count' shows match counts per file",
-          ),
-      }),
+      schema: offerIgnoreCase ? schema : caseSensitiveSchema,
     },
   );
 }
