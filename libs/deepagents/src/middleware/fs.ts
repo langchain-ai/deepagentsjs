@@ -2385,15 +2385,15 @@ function hasStructuredResponse(
   );
 }
 
-const REJECTED_FILE_CONTENT_TEXT =
+const REJECTED_MEDIA_TEXT =
   "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type.";
 
 /**
  * No LangChain error class captures "the provider rejected this request"
  * generically, so this checks the raw HTTP status providers' client SDKs set
  * on their errors instead. `ContextOverflowError` is excluded because it's a
- * different, already-handled problem, and retrying it with stripped file
- * content wouldn't fix an oversized prompt.
+ * different, already-handled problem, and retrying it with stripped tool
+ * media wouldn't fix an oversized prompt.
  */
 function isRejectedRequestError(error: unknown): boolean {
   if (ContextOverflowError.isInstance(error)) {
@@ -2414,7 +2414,7 @@ function isRejectedRequestError(error: unknown): boolean {
  * matched, so the caller can tell there was nothing to blame for the
  * rejection.
  */
-function replaceRejectedFileContent(
+function replaceRejectedToolMedia(
   messages: readonly BaseMessage[],
 ): BaseMessage[] {
   let lastResponseIndex = -1;
@@ -2427,20 +2427,21 @@ function replaceRejectedFileContent(
 
   let changed = false;
   const result = messages.map((message, index) => {
-    if (
-      index <= lastResponseIndex ||
-      !ToolMessage.isInstance(message) ||
-      message.name !== "read_file"
-    ) {
+    if (index <= lastResponseIndex || !ToolMessage.isInstance(message)) {
       return message;
     }
-    const blocks = message.contentBlocks as Array<{ type: string }>;
-    if (!blocks.some((block) => MULTIMODAL_BLOCK_TYPES.has(block.type))) {
+    const blocks = message.contentBlocks;
+    const kept = blocks.filter(
+      (block) => !MULTIMODAL_BLOCK_TYPES.has(block.type),
+    );
+    if (kept.length === blocks.length) {
       return message;
     }
     changed = true;
     return new ToolMessage({
-      content: REJECTED_FILE_CONTENT_TEXT,
+      content: kept.length
+        ? [...kept, { type: "text", text: REJECTED_MEDIA_TEXT }]
+        : REJECTED_MEDIA_TEXT,
       tool_call_id: message.tool_call_id,
       name: message.name,
       id: message.id,
@@ -2840,7 +2841,7 @@ export function createFilesystemMiddleware(
         if (!isRejectedRequestError(error)) {
           throw error;
         }
-        const replaced = replaceRejectedFileContent(finalRequest.messages);
+        const replaced = replaceRejectedToolMedia(finalRequest.messages);
         if (replaced === finalRequest.messages) {
           throw error;
         }

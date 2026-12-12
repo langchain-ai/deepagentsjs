@@ -678,6 +678,61 @@ describe("createFilesystemMiddleware", () => {
         expect(retriedMessages[1].content).toBe(replaced.content);
       });
 
+      it("retries mixed custom tool results without rewriting earlier media or dropping text", async () => {
+        const middleware = createFilesystemMiddleware({
+          backend: createMockBackend(),
+        });
+        const media = { type: "image", mimeType: "image/png", data: "AAA" };
+        const earlier = readFileResult(media);
+        const text = { type: "text", text: "Tool output" };
+        const latest = new ToolMessage({
+          id: "custom-result",
+          tool_call_id: "call_2",
+          name: "custom_tool",
+          content: [media, text],
+        });
+        const toolCall = new AIMessage({
+          content: "",
+          tool_calls: [{ id: "call_2", name: "custom_tool", args: {} }],
+        });
+        const mockHandler = vi
+          .fn()
+          .mockRejectedValueOnce(rejectedRequestError())
+          .mockResolvedValueOnce(new AIMessage("ok"));
+        const request = {
+          systemMessage: new SystemMessage("Base prompt"),
+          messages: [earlier, toolCall, latest],
+          state: {},
+          config: {},
+          tools: middleware.tools || [],
+        };
+
+        const result = await middleware.wrapModelCall!(
+          request as any,
+          mockHandler,
+        );
+
+        expect(mockHandler).toHaveBeenCalledTimes(2);
+        const [priorResult, , replacement] =
+          mockHandler.mock.calls[1][0].messages;
+        expect(priorResult).toBe(earlier);
+        expect(replacement).toMatchObject({
+          id: latest.id,
+          name: latest.name,
+          tool_call_id: latest.tool_call_id,
+          content: [
+            text,
+            {
+              type: "text",
+              text: expect.stringContaining("Unsupported content."),
+            },
+          ],
+        });
+        expect((result as Command).update).toMatchObject({
+          messages: [replacement, expect.any(AIMessage)],
+        });
+      });
+
       it("re-raises without retrying when nothing multimodal can be blamed", async () => {
         const middleware = createFilesystemMiddleware({
           backend: createMockBackend(),
