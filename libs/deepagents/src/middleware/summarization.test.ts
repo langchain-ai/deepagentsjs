@@ -65,6 +65,7 @@ async function callWrapModelCall(
   middleware: ReturnType<typeof createSummarizationMiddleware>,
   state: Record<string, unknown>,
   handlerOverride?: (req: any) => any,
+  runtime: Record<string, unknown> = {},
 ): Promise<{
   result: any;
   capturedRequest: { messages: BaseMessage[]; [key: string]: any } | null;
@@ -92,7 +93,7 @@ async function callWrapModelCall(
     systemPrompt: "",
     systemMessage: {},
     tools: [],
-    runtime: {},
+    runtime,
   };
 
   const result = await middleware.wrapModelCall!(request, handler);
@@ -866,6 +867,155 @@ describe("createSummarizationMiddleware", () => {
     });
   });
 
+  describe("custom stream events", () => {
+    it("writes started and finished events around the summary with the cutoff and history path", async () => {
+      const writer = vi.fn();
+      const middleware = createSummarizationMiddleware({
+        model: "gpt-4o-mini",
+        backend: createMockBackend(),
+        trigger: { type: "messages", value: 5 },
+        keep: { type: "messages", value: 2 },
+      });
+
+      const messages = Array.from(
+        { length: 10 },
+        (_, i) => new HumanMessage({ content: `Message ${i}` }),
+      );
+
+      const { result } = await callWrapModelCall(
+        middleware,
+        { messages },
+        undefined,
+        { writer },
+      );
+
+      expect(writer.mock.calls.map(([event]) => event.type)).toEqual([
+        "summarization_started",
+        "summarization_finished",
+      ]);
+      const finished = writer.mock.calls[1][0];
+      expect(finished.cutoffIndex).toBe(8);
+      const sessionId = (result as any).update._summarizationSessionId;
+      expect(finished.filePath).toBe(`/conversation_history/${sessionId}.md`);
+    });
+
+    it("writes no events when the thread stays under the trigger", async () => {
+      const writer = vi.fn();
+      const middleware = createSummarizationMiddleware({
+        model: "gpt-4o-mini",
+        backend: createMockBackend(),
+        trigger: { type: "messages", value: 20 },
+        keep: { type: "messages", value: 2 },
+      });
+
+      const messages = Array.from(
+        { length: 10 },
+        (_, i) => new HumanMessage({ content: `Message ${i}` }),
+      );
+
+      await callWrapModelCall(middleware, { messages }, undefined, { writer });
+
+      expect(writer).not.toHaveBeenCalled();
+    });
+
+    it("writes both events when a context overflow forces the emergency summary", async () => {
+      const writer = vi.fn();
+      let callCount = 0;
+
+      const mockModel = {
+        profile: { maxInputTokens: 200 },
+        async invoke() {
+          return { content: "Summary of conversation." };
+        },
+      };
+
+      const middleware = createSummarizationMiddleware({
+        model: mockModel as any,
+        backend: createMockBackend(),
+        trigger: { type: "tokens", value: 999999 },
+        keep: { type: "messages", value: 2 },
+      });
+
+      const messages = Array.from(
+        { length: 8 },
+        (_, i) => new HumanMessage({ content: `Message ${i}` }),
+      );
+
+      await callWrapModelCall(
+        middleware,
+        { messages },
+        () => {
+          callCount++;
+          if (callCount === 1) {
+            throw new ContextOverflowError("prompt is too long");
+          }
+          return new AIMessage({ content: "OK" });
+        },
+        { writer },
+      );
+
+      expect(writer.mock.calls.map(([event]) => event.type)).toEqual([
+        "summarization_started",
+        "summarization_finished",
+      ]);
+    });
+
+    it("writes a second started/finished pair when a second overflow rebuilds the summary", async () => {
+      const writer = vi.fn();
+      let callCount = 0;
+
+      const mockModel = {
+        profile: { maxInputTokens: 200 },
+        async invoke() {
+          return { content: "Summary of conversation." };
+        },
+      };
+
+      const mockBackend = createMockBackend();
+      const write = vi.spyOn(mockBackend, "write");
+      vi.spyOn(mockBackend, "downloadFiles").mockImplementation(
+        async ([path]) => {
+          const [, content] = write.mock.calls[0];
+          return [
+            { path, content: new TextEncoder().encode(content), error: null },
+          ];
+        },
+      );
+
+      const middleware = createSummarizationMiddleware({
+        model: mockModel as any,
+        backend: mockBackend,
+        trigger: { type: "tokens", value: 999999 },
+        keep: { type: "messages", value: 3 },
+      });
+
+      const messages = Array.from(
+        { length: 10 },
+        (_, i) => new HumanMessage({ content: `Message ${i}` }),
+      );
+
+      await callWrapModelCall(
+        middleware,
+        { messages },
+        () => {
+          callCount++;
+          if (callCount <= 2) {
+            throw new ContextOverflowError("prompt is too long");
+          }
+          return new AIMessage({ content: "OK" });
+        },
+        { writer },
+      );
+
+      expect(writer.mock.calls.map(([event]) => event.type)).toEqual([
+        "summarization_started",
+        "summarization_finished",
+        "summarization_started",
+        "summarization_finished",
+      ]);
+    });
+  });
+
   describe("chained summarization", () => {
     it("should compute cutoff index correctly across three chained summarizations", async () => {
       const mockBackend = createMockBackend();
@@ -1573,6 +1723,54 @@ describe("createSummarizationMiddleware", () => {
         "the summary call and the answer call both ran",
       ).toBe(2);
       expect(streamed).toEqual(["visible answer"]);
+    });
+
+    it("reports compaction progress to clients streaming custom events", async () => {
+      const reply = (messages: BaseMessage[]) =>
+        new AIMessage(
+          messages[0].text.startsWith("SUMMARIZE")
+            ? "private summary"
+            : "visible answer",
+        );
+      const model = fakeModel().respond(reply).respond(reply);
+
+      const agent = createAgent({
+        model,
+        tools: [],
+        middleware: [
+          createSummarizationMiddleware({
+            backend: createMockBackend(),
+            summaryPrompt: "SUMMARIZE {conversation}",
+            trigger: { type: "messages", value: 3 },
+            keep: { type: "messages", value: 1 },
+          }),
+        ],
+      });
+
+      const custom: any[] = [];
+      for await (const chunk of await agent.stream(
+        {
+          messages: [
+            new HumanMessage("one"),
+            new AIMessage("two"),
+            new HumanMessage("three"),
+            new AIMessage("four"),
+            new HumanMessage("five"),
+          ],
+        },
+        { streamMode: "custom" },
+      )) {
+        custom.push(chunk);
+      }
+
+      expect(custom.map((chunk) => chunk.type)).toEqual([
+        "summarization_started",
+        "summarization_finished",
+      ]);
+      expect(custom[1].cutoffIndex).toBe(4);
+      expect(custom[1].filePath).toMatch(
+        /^\/conversation_history\/session_[0-9a-f-]{36}\.md$/,
+      );
     });
   });
 });

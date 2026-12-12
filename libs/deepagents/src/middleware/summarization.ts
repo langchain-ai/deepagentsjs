@@ -312,6 +312,34 @@ export function getEffectiveMessages(
 }
 
 /**
+ * Custom stream event written while a summary is produced, so a client
+ * streaming with `streamMode: "custom"` can show compaction progress instead
+ * of looking stuck for the whole model call.
+ */
+type SummarizationStreamEvent =
+  | { type: "summarization_started" }
+  | {
+      type: "summarization_finished";
+      cutoffIndex: number;
+      filePath: string | null;
+    };
+
+/**
+ * Write a summarization progress event to the graph's custom stream.
+ * A request without a runtime writer (direct middleware invocation, tests)
+ * emits nothing.
+ */
+function emitSummarizationEvent(
+  request: { runtime?: unknown },
+  event: SummarizationStreamEvent,
+): void {
+  const runtime = request.runtime as
+    | { writer?: (chunk: unknown) => void }
+    | undefined;
+  runtime?.writer?.(event);
+}
+
+/**
  * Create summarization middleware with backend support for conversation history offloading.
  *
  * This middleware:
@@ -1046,6 +1074,7 @@ export function createSummarizationMiddleware(
       state: Record<string, unknown>;
       systemMessage?: SystemMessage | unknown;
       tools?: (ServerTool | ClientTool)[] | unknown[];
+      runtime?: unknown;
       [key: string]: unknown;
     },
     handler: (req: any) => any,
@@ -1100,6 +1129,8 @@ export function createSummarizationMiddleware(
       create: !previousEvent || previousEvent.historyWritten === false,
     };
 
+    emitSummarizationEvent(request, { type: "summarization_started" });
+
     const { summaryMessage, filePath, stateCutoffIndex } =
       await summarizeMessages(
         messagesToSummarize,
@@ -1109,6 +1140,12 @@ export function createSummarizationMiddleware(
         cutoffIndex,
         history,
       );
+
+    emitSummarizationEvent(request, {
+      type: "summarization_finished",
+      cutoffIndex: stateCutoffIndex,
+      filePath,
+    });
 
     let modifiedMessages = [summaryMessage, ...preservedMessages];
     const modifiedTokens = countTotalTokens(
@@ -1136,6 +1173,7 @@ export function createSummarizationMiddleware(
       }
 
       const allMessages = [...messagesToSummarize, ...preservedMessages];
+      emitSummarizationEvent(request, { type: "summarization_started" });
       const reSumResult = await summarizeMessages(
         allMessages,
         resolvedModel,
@@ -1144,6 +1182,12 @@ export function createSummarizationMiddleware(
         truncatedMessages.length,
         { ...history, create: history.create && filePath === null },
       );
+
+      emitSummarizationEvent(request, {
+        type: "summarization_finished",
+        cutoffIndex: reSumResult.stateCutoffIndex,
+        filePath: reSumResult.filePath,
+      });
 
       finalSummaryMessage = reSumResult.summaryMessage;
       finalFilePath = reSumResult.filePath;
