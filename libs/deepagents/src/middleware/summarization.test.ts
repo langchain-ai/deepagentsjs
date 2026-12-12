@@ -7,9 +7,11 @@ import {
 } from "@langchain/core/messages";
 import type { BaseMessage } from "@langchain/core/messages";
 import { fakeModel } from "@langchain/core/testing";
-import { isCommand } from "@langchain/langgraph";
+import { isCommand, MemorySaver } from "@langchain/langgraph";
 import { ContextOverflowError } from "@langchain/core/errors";
-import { createAgent } from "langchain";
+import { createAgent, providerStrategy, tool, toolStrategy } from "langchain";
+import { z } from "zod/v4";
+import { createDeepAgent } from "../agent.js";
 import {
   createSummarizationMiddleware,
   type SummarizationEvent,
@@ -1573,6 +1575,236 @@ describe("createSummarizationMiddleware", () => {
         "the summary call and the answer call both ran",
       ).toBe(2);
       expect(streamed).toEqual(["visible answer"]);
+    });
+  });
+
+  describe("structured responses", () => {
+    const answerSchema = z.object({ answer: z.string() }).meta({
+      title: "answer",
+    });
+
+    const longConversation = () => [
+      new HumanMessage("one"),
+      new AIMessage("two"),
+      new HumanMessage("three"),
+      new AIMessage("four"),
+      new HumanMessage("five"),
+    ];
+
+    const makeSummarization = (trigger = 3, keep = 1) =>
+      createSummarizationMiddleware({
+        backend: createMockBackend(),
+        summaryPrompt: "SUMMARIZE {conversation}",
+        trigger: { type: "messages", value: trigger },
+        keep: { type: "messages", value: keep },
+      });
+
+    const answerToolCall = (answer: string, id = "s1") =>
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          { name: "answer", id, args: { answer }, type: "tool_call" },
+        ],
+      });
+
+    const replyOnAnswer =
+      (makeAnswer: () => AIMessage) => (messages: BaseMessage[]) =>
+        messages[0].text.startsWith("SUMMARIZE")
+          ? new AIMessage("condensed summary")
+          : makeAnswer();
+
+    it("preserves providerStrategy structuredResponse when summarization triggers", async () => {
+      const reply = replyOnAnswer(() => new AIMessage('{"answer":"42"}'));
+      const model = fakeModel().respond(reply).respond(reply);
+
+      const agent = createAgent({
+        model,
+        tools: [],
+        responseFormat: providerStrategy(answerSchema),
+        middleware: [makeSummarization()],
+      });
+
+      const result = await agent.invoke({ messages: longConversation() });
+
+      expect(model.callCount).toBe(2);
+      expect(result.structuredResponse).toEqual({ answer: "42" });
+    });
+
+    it("preserves toolStrategy structuredResponse and its synthetic messages when summarization triggers", async () => {
+      const reply = replyOnAnswer(() => answerToolCall("42"));
+      const model = fakeModel().respond(reply).respond(reply);
+
+      const agent = createAgent({
+        model,
+        tools: [],
+        responseFormat: toolStrategy(answerSchema),
+        middleware: [makeSummarization()],
+      });
+
+      const result = await agent.invoke({ messages: longConversation() });
+
+      expect(model.callCount).toBe(2);
+      expect(result.structuredResponse).toEqual({ answer: "42" });
+      const extracted = result.messages.find(
+        (m): m is ToolMessage =>
+          ToolMessage.isInstance(m) && m.name === "answer",
+      );
+      expect(extracted).toBeDefined();
+      expect(extracted?.tool_call_id).toBe("s1");
+      expect(extracted?.content).toBe('{"answer":"42"}');
+      expect(result.messages.at(-1)?.text).toBe(
+        'Returning structured response: {"answer":"42"}',
+      );
+    });
+
+    it("preserves structuredResponse in createDeepAgent when summarization triggers", async () => {
+      const reply = replyOnAnswer(() => answerToolCall("deep-42"));
+      const model = fakeModel().respond(reply).respond(reply);
+
+      const agent = createDeepAgent({
+        model,
+        responseFormat: toolStrategy(answerSchema),
+        middleware: [makeSummarization()],
+      });
+
+      const result = await agent.invoke({ messages: longConversation() });
+
+      expect(model.callCount).toBe(2);
+      expect(result.structuredResponse).toEqual({ answer: "deep-42" });
+    });
+
+    it("preserves structuredResponse after a ContextOverflowError re-summarization retry", async () => {
+      let answerCalls = 0;
+      const recordedAnswerBatches: BaseMessage[][] = [];
+      const reply = (messages: BaseMessage[]) => {
+        if (messages[0].text.startsWith("SUMMARIZE")) {
+          return new AIMessage(`summary-${answerCalls + 1}`);
+        }
+        answerCalls += 1;
+        recordedAnswerBatches.push(messages);
+        if (answerCalls === 1) {
+          throw new ContextOverflowError("prompt is too long");
+        }
+        return new AIMessage('{"answer":"recovered"}');
+      };
+      const model = fakeModel()
+        .respond(reply)
+        .respond(reply)
+        .respond(reply)
+        .respond(reply);
+
+      const agent = createAgent({
+        model,
+        tools: [],
+        responseFormat: providerStrategy(answerSchema),
+        middleware: [makeSummarization(3, 2)],
+      });
+
+      const result = await agent.invoke({ messages: longConversation() });
+
+      expect(model.callCount).toBe(4);
+      expect(answerCalls).toBe(2);
+      // Retry collapses to the re-summarized single message.
+      expect(recordedAnswerBatches[1]).toHaveLength(1);
+      expect(recordedAnswerBatches[1][0].text).toContain("summary-2");
+      expect(result.structuredResponse).toEqual({ answer: "recovered" });
+      expect(result.messages.at(-1)?.text).toBe('{"answer":"recovered"}');
+    });
+
+    it("persists summarization state on a tool turn and preserves structuredResponse when a later structured turn also summarizes", async () => {
+      const lookup = tool(async () => "fact: 42", {
+        name: "lookup",
+        description: "Look up a fact",
+        schema: z.object({}),
+      });
+
+      const summaryPrompts: string[] = [];
+      const model = fakeModel()
+        .respond((messages) => {
+          summaryPrompts.push(messages[0].text);
+          return new AIMessage("summary-turn-1");
+        })
+        .respond(
+          () =>
+            new AIMessage({
+              content: "",
+              tool_calls: [
+                { name: "lookup", id: "t1", args: {}, type: "tool_call" },
+              ],
+            }),
+        )
+        .respond((messages) => {
+          summaryPrompts.push(messages[0].text);
+          return new AIMessage("summary-turn-2");
+        })
+        .respond(() => answerToolCall("42"));
+
+      const agent = createAgent({
+        model,
+        tools: [lookup],
+        responseFormat: toolStrategy(answerSchema),
+        // Turn 1: 5 msgs >= 4 -> summarizes and persists _summarizationEvent ([summary-1, "five"]).
+        // Turn 2: [summary-1, "five", ai(lookup), tool("fact: 42")] = 4 msgs >= 4 -> summarizes again
+        // on the structured-output turn itself.
+        middleware: [makeSummarization(4, 1)],
+      });
+
+      const result = await agent.invoke({ messages: longConversation() });
+
+      expect(model.callCount).toBe(4);
+      expect(summaryPrompts).toHaveLength(2);
+      // Second summarization starts from Turn 1's persisted summary rather than raw early turns.
+      expect(summaryPrompts[1]).toContain("summary-turn-1");
+      expect(summaryPrompts[1]).not.toContain("Human: one");
+      expect(result.structuredResponse).toEqual({ answer: "42" });
+    });
+
+    it("re-summarizes cleanly on a subsequent checkpointed turn after a structured-output turn", async () => {
+      let summaryCount = 0;
+      const summaryPrompts: string[] = [];
+      const makeReply = (answer: string) => (messages: BaseMessage[]) => {
+        if (messages[0].text.startsWith("SUMMARIZE")) {
+          summaryCount += 1;
+          summaryPrompts.push(messages[0].text);
+          return new AIMessage(`summary-${summaryCount}`);
+        }
+        return new AIMessage(JSON.stringify({ answer }));
+      };
+
+      const turn1Reply = makeReply("turn-1");
+      const turn2Reply = makeReply("turn-2");
+      const model = fakeModel()
+        .respond(turn1Reply)
+        .respond(turn1Reply)
+        .respond(turn2Reply)
+        .respond(turn2Reply);
+
+      const agent = createAgent({
+        model,
+        tools: [],
+        checkpointer: new MemorySaver(),
+        responseFormat: providerStrategy(answerSchema),
+        middleware: [makeSummarization(3, 1)],
+      });
+      const config = { configurable: { thread_id: "structured-multi-turn" } };
+
+      const first = await agent.invoke(
+        { messages: longConversation() },
+        config,
+      );
+      expect(first.structuredResponse).toEqual({ answer: "turn-1" });
+
+      // _summarizationEvent is not persisted on the structured turn, so turn 2
+      // re-summarizes from the checkpointed history and returns its structured output.
+      const second = await agent.invoke(
+        { messages: [new HumanMessage("follow up")] },
+        config,
+      );
+      expect(second.structuredResponse).toEqual({ answer: "turn-2" });
+      expect(model.callCount).toBe(4);
+      expect(summaryCount).toBe(2);
+      expect(summaryPrompts[1]).toContain("Human: one");
+      expect(summaryPrompts[1]).toContain('{"answer":"turn-1"}');
     });
   });
 });
