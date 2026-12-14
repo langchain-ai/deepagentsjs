@@ -1160,6 +1160,37 @@ description: Overridden version of web research
       },
     );
 
+    it("passes the model call's runtime and state to a backend factory", async () => {
+      const executable = {
+        ...createMockBackend(),
+        id: "skills-test",
+        execute: vi.fn().mockResolvedValue({ output: "", exitCode: 0 }),
+      };
+      const factory = vi.fn((runtime: BackendRuntime) =>
+        (runtime.context as { userId?: string } | undefined)?.userId === "u1"
+          ? executable
+          : createMockBackend(),
+      );
+      const middleware = createSkillsMiddleware({
+        backend: factory,
+        sources: ["/skills/"],
+      });
+      const mockHandler = vi.fn().mockReturnValue({ response: "ok" });
+      const state = { skillsMetadata: [] };
+      const request: any = {
+        systemMessage: new SystemMessage("Base prompt"),
+        state,
+        runtime: { context: { userId: "u1" } },
+      };
+
+      await middleware.wrapModelCall!(request, mockHandler);
+
+      expect(factory.mock.calls[0][0].state).toBe(state);
+      expect(mockHandler.mock.calls[0][0].systemMessage.text).toContain(
+        "You can read or execute scripts",
+      );
+    });
+
     it("should inject skills into system prompt", () => {
       const middleware = createSkillsMiddleware({
         backend: createMockBackend({ files: {}, directories: {} }),

@@ -1695,7 +1695,10 @@ export function createSkillsMiddleware<TContext = unknown>(
       const skillsList = formatSkillsList(skillsMetadata, sources);
       const resolvedBackend =
         typeof backend === "function"
-          ? await resolveBackend(backend, request)
+          ? await resolveBackend(backend, {
+              ...request.runtime,
+              state: request.state,
+            })
           : backend;
       const skillScriptUsage = isSandboxBackend(resolvedBackend)
         ? "You can read or execute scripts using their resolved paths. Only execute scripts whose paths are accessible to the shell; translate host-mapped paths when needed. Read backend-only virtual files with `read_file` instead."
