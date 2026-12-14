@@ -435,31 +435,47 @@ describe("DeepAgentsServer handlers", () => {
   });
 
   describe("handleCancel", () => {
-    it("should handle cancel notification", async () => {
-      const server = new DeepAgentsServer({
-        agents: { name: "test-agent" },
-      });
-
+    it("cancels only the addressed session while two prompts are streaming", async () => {
+      const server = new DeepAgentsServer({ agents: { name: "test-agent" } });
       const serverAny = server as unknown as {
         handleNewSession: (
           params: Record<string, unknown>,
           conn: unknown,
         ) => Promise<{ sessionId: string }>;
+        handlePrompt: (
+          params: Record<string, unknown>,
+          conn: unknown,
+        ) => Promise<{ stopReason: string }>;
         handleCancel: (params: Record<string, unknown>) => Promise<void>;
-        currentPromptAbortController: AbortController | null;
+        agents: Map<string, { stream: ReturnType<typeof vi.fn> }>;
       };
+      const conn = { sessionUpdate: vi.fn().mockResolvedValue(undefined) };
+      const first = await serverAny.handleNewSession({}, conn);
+      const second = await serverAny.handleNewSession({}, conn);
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => (release = resolve));
+      const events = {
+        async *[Symbol.asyncIterator]() {
+          await promise;
+          yield {};
+        },
+      };
+      const stream = serverAny.agents.get("test-agent")!.stream;
+      stream.mockReturnValueOnce(events).mockReturnValueOnce(events);
+      const prompt = [{ type: "text", text: "Hello" }];
+      const firstTurn = serverAny.handlePrompt({ ...first, prompt }, conn);
+      const secondTurn = serverAny.handlePrompt({ ...second, prompt }, conn);
+      try {
+        await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
+        await serverAny.handleCancel(first);
+      } finally {
+        release();
+      }
 
-      const mockConn = { sessionUpdate: vi.fn().mockResolvedValue(undefined) };
-      const { sessionId } = await serverAny.handleNewSession({}, mockConn);
-
-      // Set up an active prompt abort controller
-      const controller = new AbortController();
-      serverAny.currentPromptAbortController = controller;
-
-      // Cancel should abort
-      await serverAny.handleCancel({ sessionId });
-
-      expect(controller.signal.aborted).toBe(true);
+      await expect(Promise.all([firstTurn, secondTurn])).resolves.toEqual([
+        { stopReason: "cancelled" },
+        { stopReason: "end_turn" },
+      ]);
     });
 
     it("should do nothing for session without active prompt", async () => {
