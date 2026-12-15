@@ -25,7 +25,6 @@ import type {
   QuickJSAsyncWASMModule,
   QuickJSDeferredPromise,
 } from "quickjs-emscripten-core";
-import type { StructuredToolInterface } from "@langchain/core/tools";
 
 import { PTCCallBudgetExceededError } from "./errors.js";
 import type {
@@ -33,7 +32,11 @@ import type {
   ReplResult,
   SubagentBridgeOptions,
 } from "./types.js";
-import { toCamelCase } from "./utils.js";
+import {
+  createPtcCatalog,
+  createToolsNamespace,
+  type PtcCatalog,
+} from "./ptc.js";
 import { unwrapToolEnvelope } from "./coerce.js";
 import { transformForEval } from "./transform.js";
 import { AsyncEvalQueue } from "./eval-queue.js";
@@ -265,6 +268,8 @@ export class ReplSession {
   private options: ReplSessionOptions;
   private readonly maxPtcCalls: number | null;
   private ptcCallsRemaining: number | null = null;
+  private ptcCatalog: PtcCatalog | undefined;
+  private toolsInstalled = false;
   private subagentQueue: PQueue | null = null;
   private bridgeDispatchRef: {
     current: SubagentBridgeOptions["dispatch"];
@@ -317,7 +322,6 @@ export class ReplSession {
     const {
       memoryLimitBytes = DEFAULT_MEMORY_LIMIT,
       maxStackSizeBytes = DEFAULT_MAX_STACK_SIZE,
-      tools,
       maxResultChars = DEFAULT_MAX_RESULTS_CHARS,
       captureConsole = true,
     } = this.options;
@@ -334,10 +338,6 @@ export class ReplSession {
     this.consoleBuffer = new ConsoleBuffer(maxResultChars);
     if (captureConsole) {
       this.setupConsole();
-    }
-
-    if (tools !== undefined && tools.length > 0) {
-      this.injectTools(tools);
     }
 
     const { subagentBridge } = this.options;
@@ -601,13 +601,17 @@ export class ReplSession {
    * session from inside its own subagent dispatch: that eval would wait for
    * the one waiting on it. The middleware rejects such nested evals.
    */
-  async eval(code: string, timeoutMs: number): Promise<ReplResult> {
+  async eval(
+    code: string,
+    timeoutMs: number,
+    ptcCatalog = createPtcCatalog(this.options.tools ?? []),
+  ): Promise<ReplResult> {
     // Evals share the session's globals, budget and host calls, so they run
     // one at a time; quickjs_rs likewise refuses concurrent evals on a context.
     const generation = this.generation;
     const run = this.evalChain.then(() =>
       this.generation === generation
-        ? this.runEval(code, timeoutMs, generation)
+        ? this.runEval(code, timeoutMs, generation, ptcCatalog)
         : {
             ok: false,
             error: { message: "Session disposed before the eval started" },
@@ -623,6 +627,7 @@ export class ReplSession {
     code: string,
     timeoutMs: number,
     generation: number,
+    ptcCatalog: PtcCatalog,
   ): Promise<ReplResult> {
     await this.ensureStarted();
     if (this.generation !== generation) {
@@ -696,6 +701,11 @@ export class ReplSession {
       return null;
     };
     try {
+      this.ptcCatalog = ptcCatalog;
+      if (!this.toolsInstalled && ptcCatalog.tools.size > 0) {
+        this.injectTools(context);
+        this.toolsInstalled = true;
+      }
       runtime.setInterruptHandler(interruptHandler);
 
       const transformed = transformForEval(code);
@@ -780,6 +790,7 @@ export class ReplSession {
     } finally {
       this.detachInFlight();
       this.ptcCallsRemaining = null;
+      this.ptcCatalog = undefined;
     }
   }
 
@@ -808,6 +819,7 @@ export class ReplSession {
     }
     this.runtime = null;
     this.context = null;
+    this.toolsInstalled = false;
     // A stale instance must not remove the session that replaced it.
     if (ReplSession.sessions.get(this.id) === this) {
       ReplSession.sessions.delete(this.id);
@@ -862,41 +874,60 @@ export class ReplSession {
     consoleHandle.dispose();
   }
 
-  private injectTools(tools: StructuredToolInterface[]): void {
-    const context = this.context!;
-    const toolsNs = context.newObject();
-
-    for (const t of tools) {
-      const camelName = toCamelCase(t.name);
-      const fnHandle = context.newFunction(
-        camelName,
-        (inputHandle: QuickJSHandle) => {
-          const input = context.dump(inputHandle);
-          return this.startHostCall(context, async () => {
-            try {
-              this.consumePtcBudget(camelName);
-              const rawInput =
-                typeof input === "object" && input !== null ? input : {};
-              const result = await t.invoke(rawInput);
-              let text = extractToolText(result);
-              if (t.name === "read_file") {
-                text = stripLineNumbers(text);
-              }
-              return () => context.newString(text);
-            } catch (e: unknown) {
-              throw new Error(`Tool '${t.name}' failed: ${errorMessage(e)}`, {
-                cause: e,
-              });
+  private injectTools(context: QuickJSAsyncContext): void {
+    using call = context.newFunction(
+      "callTool",
+      (nameHandle: QuickJSHandle, inputHandle: QuickJSHandle) => {
+        const name = context.getString(nameHandle);
+        const catalog = this.ptcCatalog;
+        const canonical = catalog?.aliases.get(name) ?? name;
+        const tool = catalog?.tools.get(canonical);
+        const input = context.dump(inputHandle);
+        return this.startHostCall(context, async () => {
+          if (!tool) throw new Error(`tools.${name} is no longer available`);
+          try {
+            this.consumePtcBudget(canonical);
+            const rawInput =
+              typeof input === "object" && input !== null ? input : {};
+            const result = await tool.invoke(rawInput);
+            let text = extractToolText(result);
+            if (tool.name === "read_file") {
+              text = stripLineNumbers(text);
             }
-          });
-        },
-      );
-      context.setProp(toolsNs, camelName, fnHandle);
-      fnHandle.dispose();
-    }
-
-    context.setProp(context.global, "tools", toolsNs);
-    toolsNs.dispose();
+            return () => context.newString(text);
+          } catch (e: unknown) {
+            throw new Error(`Tool '${tool.name}' failed: ${errorMessage(e)}`, {
+              cause: e,
+            });
+          }
+        });
+      },
+    );
+    using has = context.newFunction("hasTool", (handle, listedOnly) => {
+      const name = context.getString(handle);
+      const catalog = this.ptcCatalog;
+      const found =
+        context.getNumber(listedOnly) === 1
+          ? catalog?.listed.has(name)
+          : catalog?.tools.has(name) || catalog?.aliases.has(name);
+      return found ? context.true : context.false;
+    });
+    using names = context.newFunction("toolNames", () => {
+      const array = context.newArray();
+      let i = 0;
+      for (const name of this.ptcCatalog?.listed.keys() ?? []) {
+        using handle = context.newString(name);
+        context.setProp(array, i++, handle);
+      }
+      return array;
+    });
+    using factory = context.unwrapResult(
+      context.evalCode(createToolsNamespace),
+    );
+    using namespace = context.unwrapResult(
+      context.callFunction(factory, context.undefined, call, has, names),
+    );
+    context.setProp(context.global, "tools", namespace);
   }
 
   /**

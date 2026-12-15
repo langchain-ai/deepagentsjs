@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createAgent, tool } from "langchain";
+import type { StructuredToolInterface } from "@langchain/core/tools";
 import { fakeModel } from "@langchain/core/testing";
 import { awaitAllCallbacks } from "@langchain/core/callbacks/promises";
 import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
@@ -317,6 +318,67 @@ describe("createCodeInterpreterMiddleware", () => {
       );
       expect(req.systemMessage.text).not.toContain("pure computation");
     });
+  });
+
+  it("refreshes the callable and listed PTC tools in a persistent session", async () => {
+    const makeLookup = (answer: string, deferred = false) =>
+      tool(async () => answer, {
+        name: "lookup_record",
+        description: answer,
+        schema: z.object({}),
+        extras: { defer_loading: deferred },
+      });
+    const middleware = createCodeInterpreterMiddleware({
+      ptc: ["lookup_record"],
+    });
+    const evalTool = middleware.tools![0] as StructuredToolInterface;
+    const config = (id: string) => ({ configurable: { thread_id: id } });
+    const prepare = async (id: string, tools: unknown[]) => {
+      const handler = vi.fn().mockResolvedValue(new AIMessage("ok"));
+      await middleware.wrapModelCall!(
+        {
+          systemMessage: new SystemMessage("Base"),
+          state: {},
+          runtime: config(id),
+          tools,
+        } as any,
+        handler,
+      );
+      return handler.mock.calls[0][0].systemMessage.text;
+    };
+    const evalIn = (id: string, code: string) =>
+      evalTool.invoke({ code }, config(id));
+
+    expect(
+      await prepare("first", [makeLookup("hidden result", true)]),
+    ).not.toContain("lookupRecord");
+    expect(await prepare("other", [])).not.toContain("lookupRecord");
+    expect(await evalIn("other", "typeof tools")).toContain("undefined");
+    expect(
+      await evalIn(
+        "first",
+        `const saved = tools.lookup_record;
+      [await saved({}), "lookupRecord" in tools, Object.keys(tools).length,
+        Object.getOwnPropertyNames(tools).length].join("|")`,
+      ),
+    ).toContain("hidden result|true|0|0");
+
+    expect(await prepare("first", [makeLookup("visible result")])).toContain(
+      "tools.lookupRecord",
+    );
+    expect(
+      await evalIn("first", `[await saved({}), Object.keys(tools)].join("|")`),
+    ).toContain("visible result|lookupRecord");
+
+    expect(
+      await prepare("first", [
+        { name: "lookup_record", extras: { defer_loading: true } },
+      ]),
+    ).not.toContain("lookupRecord");
+    expect(await evalIn("first", "Object.keys(tools).length")).toContain("0");
+    expect(await evalIn("first", "await saved({})")).toContain(
+      "no longer available",
+    );
   });
 
   describe("generatePtcPrompt", () => {
