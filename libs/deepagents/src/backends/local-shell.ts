@@ -20,7 +20,6 @@ import type {
   ExecuteResponse,
   FileInfo,
   GlobResult,
-  LsResult,
   ReadResult,
   SandboxBackendProtocolV2,
 } from "./protocol.js";
@@ -251,32 +250,9 @@ export class LocalShellBackend
   }
 
   /**
-   * List directory contents, returning paths relative to rootDir.
-   */
-  override async ls(dirPath: string): Promise<LsResult> {
-    const result = await super.ls(dirPath);
-    if (result.error) {
-      return result;
-    }
-
-    if (this.virtualMode) {
-      return result;
-    }
-
-    const cwdPrefix = this.cwd.endsWith(path.sep)
-      ? this.cwd
-      : this.cwd + path.sep;
-    const files = (result.files || []).map((info) => ({
-      ...info,
-      path: info.path.startsWith(cwdPrefix)
-        ? info.path.slice(cwdPrefix.length)
-        : info.path,
-    }));
-    return { files };
-  }
-
-  /**
-   * Glob matching that returns relative paths and includes directories.
+   * Glob matching that includes directories. Patterns match paths relative
+   * to the search directory; results carry absolute paths (virtual paths in
+   * virtual mode) so permission rules apply to them.
    */
   override async glob(
     pattern: string,
@@ -300,7 +276,11 @@ export class LocalShellBackend
       return { files: [] };
     }
 
-    const formatPath = (rel: string) => (this.virtualMode ? `/${rel}` : rel);
+    const formatPath = (match: string) => {
+      const absolute = path.join(resolvedSearchPath, match);
+      if (!this.virtualMode) return absolute;
+      return "/" + path.relative(this.cwd, absolute).split(path.sep).join("/");
+    };
 
     const matches = await fg(pattern, {
       cwd: resolvedSearchPath,

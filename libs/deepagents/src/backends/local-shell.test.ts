@@ -359,6 +359,35 @@ describe("LocalShellBackend", () => {
       expect(paths).toContain("/file3.txt");
       expect(paths).not.toContain("/file2.py");
     });
+
+    it("returns glob paths from the root, not the search directory", async () => {
+      // Permission rules are matched against these paths, so a match under
+      // /a must come back as /a/..., never as /... .
+      const backend = new LocalShellBackend({
+        rootDir: tmpDir,
+        virtualMode: true,
+      });
+      await backend.write("/a/secret.pem", "content");
+
+      const result = await backend.glob("*", "/a");
+      expect(result.error).toBeUndefined();
+      expect(result.files!.map((f) => f.path)).toEqual(["/a/secret.pem"]);
+    });
+
+    it("returns absolute ls and glob paths in non-virtual mode", async () => {
+      const backend = new LocalShellBackend({ rootDir: tmpDir });
+      await backend.write(path.join(tmpDir, "a", "b.txt"), "content");
+
+      const ls = await backend.ls(path.join(tmpDir, "a"));
+      expect(ls.files!.map((f) => f.path)).toEqual([
+        path.join(tmpDir, "a", "b.txt"),
+      ]);
+
+      const glob = await backend.glob("*.txt", path.join(tmpDir, "a"));
+      expect(glob.files!.map((f) => f.path)).toEqual([
+        path.join(tmpDir, "a", "b.txt"),
+      ]);
+    });
   });
 
   describe("virtual mode", () => {
