@@ -415,6 +415,7 @@ export function createCodeInterpreterMiddleware(
 ) {
   const {
     ptc,
+    deferredTools,
     memoryLimitBytes = DEFAULT_MEMORY_LIMIT,
     maxStackSizeBytes = DEFAULT_MAX_STACK_SIZE,
     executionTimeoutMs = DEFAULT_EXECUTION_TIMEOUT,
@@ -595,6 +596,13 @@ export function createCodeInterpreterMiddleware(
           .filter((t) => t.extras?.defer_loading === true)
           .map((t) => t.name),
       );
+      if (ptc && deferredTools) {
+        const names =
+          typeof deferredTools === "function"
+            ? await deferredTools(request)
+            : deferredTools;
+        for (const name of names) deferred.add(name);
+      }
       const ptcCatalog = createPtcCatalog(
         filterToolsForPtc(agentTools),
         deferred,

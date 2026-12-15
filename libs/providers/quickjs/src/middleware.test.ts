@@ -381,6 +381,95 @@ describe("createCodeInterpreterMiddleware", () => {
     );
   });
 
+  describe("deferredTools", () => {
+    const lookup = tool(async () => "lookup result", {
+      name: "lookup_record",
+      description: "Lookup a record",
+      schema: z.object({}),
+    });
+    const flagged = tool(async () => "flagged result", {
+      name: "flagged_tool",
+      description: "Deferred by provider metadata",
+      schema: z.object({}),
+      extras: { defer_loading: true },
+    });
+    const unallowed = tool(async () => "unallowed result", {
+      name: "unallowed_tool",
+      description: "Not on the PTC allowlist",
+      schema: z.object({}),
+    });
+
+    it.each(["static", "async"] as const)(
+      "uses %s names for visibility without expanding the callable catalog",
+      async (mode) => {
+        const resolve = vi.fn(async ({ messages }) =>
+          messages.length ? [] : ["lookup_record", "unallowed_tool"],
+        );
+        const middleware = createCodeInterpreterMiddleware({
+          ptc: ["lookup_record", flagged],
+          deferredTools:
+            mode === "async"
+              ? resolve
+              : new Set(["lookup_record", "unallowed_tool"]),
+        });
+        const config = { configurable: { thread_id: "deferred-tools" } };
+        const evalTool = middleware.tools![0] as StructuredToolInterface;
+        const prepare = async (messages: HumanMessage[]) => {
+          const handler = vi.fn().mockResolvedValue(new AIMessage("ok"));
+          await middleware.wrapModelCall!(
+            {
+              systemMessage: new SystemMessage("Base"),
+              state: {},
+              runtime: config,
+              messages,
+              tools: [lookup, unallowed],
+            } as any,
+            handler,
+          );
+          return handler.mock.calls[0][0].systemMessage.text;
+        };
+
+        expect(await prepare([])).not.toContain("### API Reference");
+        expect(
+          await evalTool.invoke(
+            {
+              code: `[await tools.lookup_record({}), await tools.flaggedTool({}),
+            typeof tools.unallowed_tool, Object.keys(tools).length].join("|")`,
+            },
+            config,
+          ),
+        ).toContain("lookup result|flagged result|undefined|0");
+
+        if (mode === "async") {
+          const prompt = await prepare([new HumanMessage("show tools")]);
+          expect(prompt).toContain("tools.lookupRecord");
+          expect(prompt).not.toContain("tools.flaggedTool");
+          expect(resolve).toHaveBeenCalledTimes(2);
+          expect(
+            await evalTool.invoke(
+              { code: "Object.keys(tools).join(',')" },
+              config,
+            ),
+          ).toContain("lookupRecord");
+        }
+      },
+    );
+
+    it("does not resolve deferred names when PTC is disabled", async () => {
+      const deferredTools = vi.fn(() => ["lookup_record"]);
+      const middleware = createCodeInterpreterMiddleware({ deferredTools });
+      await middleware.wrapModelCall!(
+        {
+          systemMessage: new SystemMessage("Base"),
+          runtime: {},
+          tools: [lookup],
+        } as any,
+        vi.fn().mockResolvedValue(new AIMessage("ok")),
+      );
+      expect(deferredTools).not.toHaveBeenCalled();
+    });
+  });
+
   describe("generatePtcPrompt", () => {
     it("should generate API Reference with camelCase tool names", async () => {
       const tools = [
