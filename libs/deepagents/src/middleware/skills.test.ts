@@ -1112,6 +1112,51 @@ description: Overridden version of web research
   });
 
   describe("wrapModelCall", () => {
+    it.each(["locations", "list"])(
+      "customizes the skills %s without changing the other section",
+      async (section) => {
+        const sources = ["/skills/"];
+        const skill = {
+          name: "web-research",
+          description: "Research the web",
+          path: "/skills/web-research/SKILL.md",
+        };
+        const formatSkillsLocations = vi.fn(() => "Sources: {skills_list}");
+        const formatSkillsList = vi.fn(() => "- web-research: $&");
+        const middleware = createSkillsMiddleware({
+          backend: createMockBackend(),
+          sources,
+          ...(section === "locations"
+            ? { formatSkillsLocations }
+            : { formatSkillsList }),
+        });
+        const model = new FakeListChatModel({ responses: ["Done"] });
+        const spy = vi.spyOn(FakeListChatModel.prototype, "invoke");
+        const agent = createAgent({ model, middleware: [middleware] });
+
+        const prompt = await (async () => {
+          try {
+            await agent.invoke({
+              messages: [new HumanMessage("Hi")],
+              skillsMetadata: [skill],
+            });
+            return getSystemPromptFromSpy(spy);
+          } finally {
+            spy.mockRestore();
+          }
+        })();
+        if (section === "locations") {
+          expect(formatSkillsLocations).toHaveBeenCalledWith(sources);
+          expect(prompt).toContain("Sources: {skills_list}");
+          expect(prompt).toContain("- **web-research**: Research the web");
+        } else {
+          expect(formatSkillsList).toHaveBeenCalledWith([skill], sources);
+          expect(prompt).toContain("**Skills Skills**: `/skills/`");
+          expect(prompt).toContain("- web-research: $&");
+        }
+      },
+    );
+
     it.each([
       [false, false],
       [true, false],
