@@ -1,0 +1,53 @@
+import type { ReplResult } from "./types.js";
+import { formatReplResult } from "./utils.js";
+
+type EvalImage = { type: "image"; mimeType: string; data: string };
+type EvalContent = EvalImage | { type: "text"; text: string };
+
+function inlineImage(value: unknown): EvalImage | undefined {
+  if (typeof value !== "object" || value === null) return;
+  const { type, base64, mime_type, data, mimeType } = value as Record<
+    string,
+    unknown
+  >;
+  if (type !== "image") return;
+  const mime = mimeType ?? mime_type;
+  const payload = data ?? base64;
+  if (
+    typeof mime !== "string" ||
+    !/^image\/[a-z0-9][a-z0-9.+-]*$/i.test(mime) ||
+    typeof payload !== "string" ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)
+  ) {
+    return;
+  }
+  return { type: "image", mimeType: mime, data: payload };
+}
+
+/** Return blocks for inline images without changing ordinary REPL formatting. */
+export function formatEvalToolResult(
+  result: ReplResult,
+): string | EvalContent[] {
+  if (!result.ok) return formatReplResult(result);
+  const items = Array.isArray(result.value) ? result.value : [result.value];
+  const blocks: EvalContent[] = [];
+  let hasImage = false;
+  for (const item of items) {
+    if (typeof item === "string") {
+      blocks.push({ type: "text", text: item });
+    } else {
+      const image = inlineImage(item);
+      if (!image) return formatReplResult(result);
+      blocks.push(image);
+      hasImage = true;
+    }
+  }
+  if (!hasImage) return formatReplResult(result);
+  if (result.logs.length > 0) {
+    blocks.unshift({
+      type: "text",
+      text: formatReplResult({ ...result, value: undefined }),
+    });
+  }
+  return blocks;
+}

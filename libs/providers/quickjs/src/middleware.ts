@@ -40,6 +40,7 @@ import {
 } from "./utils.js";
 import { validateResponseSchema } from "./subagent-dispatch.js";
 import { unwrapToolEnvelope } from "./coerce.js";
+import { formatEvalToolResult } from "./content.js";
 
 /**
  * These type-only imports are required for TypeScript's type inference to work
@@ -322,6 +323,7 @@ function renderReplSystemPrompt(opts: {
     - Runtime sandbox: no built-in filesystem, network, stdlib, or wall-clock APIs (\`fetch\`, \`require\`, \`fs\`, \`process\`, real \`Date.now()\` are unavailable or stubbed).${sideEffects}
     - ${timeoutLine}Memory: ${opts.memoryLimitMb} MB total.
     - \`console.log\` output is captured and returned alongside the result.
+    - To show an inline image, finish with \`({ type: "image", base64, mime_type: "image/png" })\` or an array of inline images and strings. This does not load a file; use your normal file tools for file reads.
   `;
 }
 
@@ -558,14 +560,13 @@ export function createCodeInterpreterMiddleware(
       }
 
       const result = await session.eval(input.code, timeoutMs ?? -1);
-      return formatReplResult(result);
+      return formatEvalToolResult(result);
     },
     {
       name: toolName,
       description: dedent`
         Evaluate TypeScript/JavaScript code in a sandboxed REPL. State persists across calls.
-        Use console.log() for output. Returns the result of the last expression.
-        If file or other tools are available, call them via the tools namespace: await tools.readFile({ path }).
+        Returns the result of the last expression, including inline image blocks, along with captured console output.
       `,
       metadata: { ls_code_input_language: "javascript" },
       schema: z.object({
