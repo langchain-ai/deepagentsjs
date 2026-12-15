@@ -63,12 +63,11 @@ export interface CodeInterpreterMiddlewareOptions {
   maxPtcCalls?: number | null;
 
   /**
-   * Maximum characters to retain from console output per evaluation.
-   * Output exceeding this limit is dropped at capture time and a
-   * `[truncated N chars]` marker is appended to the tool response.
-   * The same limit also caps result and error strings in the formatted output.
+   * Maximum characters to retain from console output and, separately, from
+   * the formatted result or error per evaluation. A `[truncated N chars]`
+   * marker follows truncated text.
    *
-   * @default 4000
+   * @default 40000
    */
   maxResultChars?: number;
 

@@ -31,15 +31,25 @@ export function collectStrings(obj: unknown): string[] {
 /**
  * Format the result of a REPL evaluation for the agent.
  */
-export function formatReplResult(result: ReplResult): string {
+export function formatReplResult(
+  result: ReplResult,
+  maxResultChars = Infinity,
+): string {
   const parts: string[] = [];
+  const limit = Math.max(0, Math.floor(maxResultChars));
+  const truncate = (text: string) => {
+    if (text.length <= limit) return text;
+    const lastCodePoint = text.codePointAt(limit - 1);
+    const end =
+      lastCodePoint !== undefined && lastCodePoint > 0xffff ? limit - 1 : limit;
+    return `${text.slice(0, end)}\n[truncated ${text.length - end} chars]`;
+  };
 
   if (result.logs.length > 0) {
-    let logsText = result.logs.join("\n");
-    if (result.logsDroppedChars > 0) {
-      logsText += `\n[truncated ${result.logsDroppedChars} chars]`;
-    }
-    parts.push(logsText);
+    parts.push(result.logs.join("\n"));
+  }
+  if (result.logsDroppedChars > 0) {
+    parts.push(`[truncated ${result.logsDroppedChars} chars]`);
   }
 
   if (result.ok) {
@@ -47,16 +57,15 @@ export function formatReplResult(result: ReplResult): string {
       const formatted =
         typeof result.value === "string"
           ? result.value
-          : JSON.stringify(result.value, null, 2);
-      parts.push(`→ ${formatted}`);
+          : (JSON.stringify(result.value, null, 2) ?? "undefined");
+      parts.push(`→ ${truncate(formatted)}`);
     }
   } else if (result.error) {
     const errName = result.error.name || "Error";
     const errMsg = result.error.message || "Unknown error";
-    parts.push(`${errName}: ${errMsg}`);
-    if (result.error.stack) {
-      parts.push(result.error.stack);
-    }
+    const errorText = `${errName}: ${errMsg}`;
+    const stack = result.error.stack;
+    parts.push(truncate(stack ? `${errorText}\n${stack}` : errorText));
   }
 
   return parts.join("\n") || "(no output)";

@@ -255,9 +255,8 @@ function renderSubagentPrompt(
     The value of the last expression in an \`${toolName}\` call (or a resolved
     top-level \`await\`) is returned to you as the result. Make that final
     expression the variable holding your result and read it from there.
-    \`console.log\` is only for incidental debugging: its output is capped and
-    truncated, while the returned value is not, so never \`console.log\` your
-    actual results.
+    Use \`console.log\` for incidental debugging, not for your actual results.
+    Both console output and the returned value can be truncated.
 
     Keep large intermediate sets in JS variables and return only a compact
     summary or a small slice, not the entire dataset. To persist full output,
@@ -308,12 +307,16 @@ function renderReplSystemPrompt(opts: {
   timeout: number | null;
   memoryLimitMb: number;
   hasPtc: boolean;
+  maxResultChars: number;
 }): string {
   const sideEffects = opts.hasPtc
     ? " External side effects from inside the REPL are reachable only via the `tools.*` namespace documented below."
     : " The REPL is pure computation; do any filesystem or other I/O with your normal tools, outside this tool.";
   const timeoutLine =
     opts.timeout === null ? "" : `Timeout: ${opts.timeout}s per call. `;
+  const outputLimit = Number.isFinite(opts.maxResultChars)
+    ? ` Each is capped at ${opts.maxResultChars.toLocaleString("en-US")} characters.`
+    : "";
   return dedent`
     ### Interpreter
 
@@ -322,7 +325,7 @@ function renderReplSystemPrompt(opts: {
     - Top-level \`await\` works; Promises resolve before the call returns.
     - Runtime sandbox: no built-in filesystem, network, stdlib, or wall-clock APIs (\`fetch\`, \`require\`, \`fs\`, \`process\`, real \`Date.now()\` are unavailable or stubbed).${sideEffects}
     - ${timeoutLine}Memory: ${opts.memoryLimitMb} MB total.
-    - \`console.log\` output is captured and returned alongside the result.
+    - \`console.log\` output is captured and returned alongside the result.${outputLimit}
     - To show an inline image, finish with \`({ type: "image", base64, mime_type: "image/png" })\` or an array of inline images and strings. This does not load a file; use your normal file tools for file reads.
   `;
 }
@@ -560,7 +563,7 @@ export function createCodeInterpreterMiddleware(
       }
 
       const result = await session.eval(input.code, timeoutMs ?? -1);
-      return formatEvalToolResult(result);
+      return formatEvalToolResult(result, maxResultChars);
     },
     {
       name: toolName,
@@ -602,6 +605,7 @@ export function createCodeInterpreterMiddleware(
           timeout: timeoutMs === null ? null : timeoutMs / 1000,
           memoryLimitMb: Math.floor(memoryLimitBytes / (1024 * 1024)),
           hasPtc: ptcTools.length > 0,
+          maxResultChars,
         });
 
       const subagentPrompt =

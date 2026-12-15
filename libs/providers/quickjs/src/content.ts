@@ -27,8 +27,9 @@ function inlineImage(value: unknown): EvalImage | undefined {
 /** Return blocks for inline images without changing ordinary REPL formatting. */
 export function formatEvalToolResult(
   result: ReplResult,
+  maxResultChars?: number,
 ): string | EvalContent[] {
-  if (!result.ok) return formatReplResult(result);
+  if (!result.ok) return formatReplResult(result, maxResultChars);
   const items = Array.isArray(result.value) ? result.value : [result.value];
   const blocks: EvalContent[] = [];
   let hasImage = false;
@@ -37,16 +38,16 @@ export function formatEvalToolResult(
       blocks.push({ type: "text", text: item });
     } else {
       const image = inlineImage(item);
-      if (!image) return formatReplResult(result);
+      if (!image) return formatReplResult(result, maxResultChars);
       blocks.push(image);
       hasImage = true;
     }
   }
-  if (!hasImage) return formatReplResult(result);
-  if (result.logs.length > 0) {
+  if (!hasImage) return formatReplResult(result, maxResultChars);
+  if (result.logs.length > 0 || result.logsDroppedChars > 0) {
     blocks.unshift({
       type: "text",
-      text: formatReplResult({ ...result, value: undefined }),
+      text: formatReplResult({ ...result, value: undefined }, maxResultChars),
     });
   }
   return blocks;
