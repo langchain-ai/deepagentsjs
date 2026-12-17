@@ -835,22 +835,58 @@ async function loadSkills(
 }
 
 /**
+ * Whether `path` is a `SKILL.md` directly in one of `sources`, or in a direct
+ * subdirectory of one: the two places {@link listSkillsFromBackend} finds a
+ * skill.
+ *
+ * `skillsMetadata` can come from a run's input or another middleware, so a
+ * skill's `path` is checked before it is pinned; otherwise a pin could read
+ * any file the backend serves, outside the skill sources and the filesystem
+ * permission rules.
+ */
+function isSkillPathInSources(
+  path: string,
+  sources: readonly string[],
+): boolean {
+  return sources.some((source) => {
+    const pathSep = source.includes("\\") ? "\\" : "/";
+    const prefix =
+      source.endsWith("/") || source.endsWith("\\")
+        ? source
+        : `${source}${pathSep}`;
+    if (!path.startsWith(prefix)) return false;
+    const rest = path.slice(prefix.length);
+    if (rest === "SKILL.md") return true;
+    const suffix = `${pathSep}SKILL.md`;
+    if (!rest.endsWith(suffix)) return false;
+    const directory = rest.slice(0, -suffix.length);
+    // One path segment, and not one Windows could resolve to `.` or `..`
+    // by trimming trailing dots and spaces.
+    return !/[/\\]/.test(directory) && !/^[. ]*$/.test(directory);
+  });
+}
+
+/**
  * Return a message pinning each skill `names` refers to, in first-seen order.
  *
- * Skips a name that isn't in `skills`, and a skill whose `SKILL.md` is
- * missing, unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
+ * Skips a name that isn't in `skills`, a skill whose `path` isn't a
+ * `SKILL.md` in one of `sources`, and a skill whose `SKILL.md` is missing,
+ * unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
  */
 async function buildPinnedSkillMessages(
   backend: AnyBackendProtocol,
   names: readonly string[],
   skills: readonly SkillMetadata[],
+  sources: readonly string[],
 ): Promise<HumanMessage[]> {
   const adaptedBackend = adaptBackendProtocol(backend);
   const skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
   // Consider logging a skipped pin once we have a proper logging solution
   const skillsToPin = [...new Set(names)].flatMap((name) => {
     const skill = skillsByName.get(name);
-    return skill === undefined ? [] : [skill];
+    return skill === undefined || !isSkillPathInSources(skill.path, sources)
+      ? []
+      : [skill];
   });
   // A backend that throws rather than returning an error is skipped too, so a
   // failed read never fails the run and leaves the pin pending.
@@ -1586,7 +1622,9 @@ function openaiAdditionalTools(
  * ```
  *
  * Pins resolve against the skills loaded for the thread, so reset
- * `skillsMetadata` in the same input to pin a skill added since. See
+ * `skillsMetadata` in the same input to pin a skill added since. A pin only
+ * reads a `SKILL.md` in one of `sources`; one whose `path` is elsewhere is
+ * skipped. See
  * {@link pinnedSkillsValue}.
  *
  * ## Skill tools
@@ -1675,6 +1713,7 @@ export function createSkillsMiddleware<TContext = unknown>(
         resolvedBackend,
         pinnedNames,
         skillsMetadata,
+        sources,
       );
       return {
         ...(needsLoad && { skillsMetadata }),
