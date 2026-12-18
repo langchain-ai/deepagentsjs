@@ -1,5 +1,12 @@
 # deepagents-acp
 
+## 0.1.48
+
+### Patch Changes
+
+- Updated dependencies [[`1ce95e9`](https://github.com/langchain-ai/deepagentsjs/commit/1ce95e9d303e09df0b653f995a86bec36d09858d), [`46e4f33`](https://github.com/langchain-ai/deepagentsjs/commit/46e4f33f7257e11549ded515ccef8d00410ac3c2), [`f77c1ff`](https://github.com/langchain-ai/deepagentsjs/commit/f77c1fff1185bd40f82f6633fe0c40c82960e500)]:
+  - deepagents@1.17.4
+
 ## 0.1.47
 
 ### Patch Changes
