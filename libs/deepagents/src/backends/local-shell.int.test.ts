@@ -16,6 +16,12 @@ import { LocalShellBackend } from "./local-shell.js";
 
 const TEST_TIMEOUT = 120_000; // 2 minutes
 
+// ls() and glob() return absolute paths, so tests address files by absolute
+// path too (non-virtual mode accepts them anywhere on disk).
+const TEST_ROOT = fs.mkdtempSync(
+  path.join(os.tmpdir(), "deepagents-int-root-"),
+);
+
 sandboxStandardTests({
   name: "LocalShellBackend",
   sequential: true,
@@ -40,5 +46,5 @@ sandboxStandardTests({
     });
   },
   closeSandbox: (sandbox: LocalShellBackend) => sandbox.close(),
-  resolvePath: (name) => name,
+  resolvePath: (name) => path.join(TEST_ROOT, name),
 });

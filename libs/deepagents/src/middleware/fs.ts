@@ -1223,8 +1223,9 @@ function supportsDelete(backend: { delete?: unknown }): backend is {
  *
  * `getPath` extracts the absolute path from each entry. Each entry is checked
  * on its canonical path and, when the backend has a realpath hook, on its
- * symlink-resolved path. Entries with unparsable paths are included; entries
- * whose path cannot be resolved are dropped.
+ * symlink-resolved path. Entries whose path is not absolute or cannot be
+ * parsed are dropped, as are entries whose path cannot be resolved: a rule
+ * cannot be checked against them, so they must not reach the model.
  * Returns the original array unchanged when `rules` is empty.
  *
  * @internal
@@ -1246,7 +1247,7 @@ async function filterByPermissions<T>(
     try {
       canonical = validatePath(rawPath);
     } catch {
-      return true;
+      return false;
     }
     if (decidePathAccess(rules, operation, canonical) === "deny") {
       return false;

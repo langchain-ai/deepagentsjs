@@ -29,8 +29,8 @@ export function registerGlobInfoTests<T extends AnySandboxInstance>(
 
         expect(result.length).toBe(2);
         const paths = result.map((info) => info.path);
-        expect(paths).toContain("file1.txt");
-        expect(paths).toContain("file2.txt");
+        expect(paths).toContain(`${baseDir}/file1.txt`);
+        expect(paths).toContain(`${baseDir}/file2.txt`);
         expect(paths.every((p) => !p.endsWith(".py"))).toBe(true);
       },
       timeout,
@@ -152,10 +152,10 @@ export function registerGlobInfoTests<T extends AnySandboxInstance>(
 
         expect(result.length).toBe(2);
         const paths = result.map((info) => info.path);
-        expect(paths).toContain("file1.txt");
-        expect(paths).toContain("file2.txt");
-        expect(paths).not.toContain("file3.txt");
-        expect(paths).not.toContain("fileA.txt");
+        expect(paths).toContain(`${baseDir}/file1.txt`);
+        expect(paths).toContain(`${baseDir}/file2.txt`);
+        expect(paths).not.toContain(`${baseDir}/file3.txt`);
+        expect(paths).not.toContain(`${baseDir}/fileA.txt`);
       },
       timeout,
     );
@@ -176,7 +176,7 @@ export function registerGlobInfoTests<T extends AnySandboxInstance>(
         // Should match file1.txt and file2.txt, but not file10.txt
         expect(result.length).toBe(2);
         const paths = result.map((info) => info.path);
-        expect(paths).not.toContain("file10.txt");
+        expect(paths).not.toContain(`${baseDir}/file10.txt`);
       },
       timeout,
     );

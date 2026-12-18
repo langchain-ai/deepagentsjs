@@ -572,7 +572,8 @@ export abstract class BaseSandbox implements SandboxBackendProtocolV2 {
    * then applies glob-to-regex matching in TypeScript. No Python or Node.js
    * needed on the sandbox host.
    *
-   * Glob patterns are matched against paths relative to the search base:
+   * Glob patterns are matched against paths relative to the search base, and
+   * results carry absolute paths:
    * - `*`  matches any characters except `/`
    * - `**` matches any characters including `/` (recursive)
    * - `?`  matches a single character except `/`
@@ -605,7 +606,9 @@ export abstract class BaseSandbox implements SandboxBackendProtocolV2 {
 
       if (regex.test(relPath)) {
         infos.push({
-          path: relPath,
+          // Absolute, like ls and grep: permission rules only apply to
+          // absolute paths.
+          path: parsed.fullPath,
           is_dir: parsed.isDir,
           size: parsed.size,
           modified_at: new Date(parsed.mtime * 1000).toISOString(),
