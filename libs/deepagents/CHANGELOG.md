@@ -1,5 +1,15 @@
 # deepagents
 
+## 1.17.4
+
+### Patch Changes
+
+- [#1161](https://github.com/langchain-ai/deepagentsjs/pull/1161) [`1ce95e9`](https://github.com/langchain-ai/deepagentsjs/commit/1ce95e9d303e09df0b653f995a86bec36d09858d) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - Apply `read` permission rules to every `ls`, `glob` and `grep` result: when permission rules are configured, results whose path is not absolute are dropped instead of returned unchecked. `BaseSandbox.glob` (Daytona, Modal, Deno, LangSmith sandboxes) now returns absolute paths instead of paths relative to the search directory. `LocalShellBackend` returns `glob` paths from the root instead of the search directory in virtual mode, and absolute `ls` and `glob` paths in non-virtual mode.
+
+- [#1163](https://github.com/langchain-ai/deepagentsjs/pull/1163) [`46e4f33`](https://github.com/langchain-ai/deepagentsjs/commit/46e4f33f7257e11549ded515ccef8d00410ac3c2) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - Only pin a skill whose `SKILL.md` is in one of the skills middleware's sources, so a `skillsMetadata` entry sent in a run's input can't pin a file outside them.
+
+- [#1085](https://github.com/langchain-ai/deepagentsjs/pull/1085) [`f77c1ff`](https://github.com/langchain-ai/deepagentsjs/commit/f77c1fff1185bd40f82f6633fe0c40c82960e500) Thanks [@mdrxy](https://github.com/mdrxy)! - Resolve supporting-file paths relative to `SKILL.md` and only recommend script execution for execute-capable backends.
+
 ## 1.17.3
 
 ### Patch Changes

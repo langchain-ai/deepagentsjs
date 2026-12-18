@@ -1,5 +1,11 @@
 # @langchain/node-vfs
 
+## 0.2.6
+
+### Patch Changes
+
+- [#1161](https://github.com/langchain-ai/deepagentsjs/pull/1161) [`1ce95e9`](https://github.com/langchain-ai/deepagentsjs/commit/1ce95e9d303e09df0b653f995a86bec36d09858d) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - `VfsBackend` returns absolute paths from `ls`, `grep` and `glob` (`/src/index.js` instead of `src/index.js`), so filesystem permission rules apply to them. It no longer accepts its internal `/workspace` directory as a path prefix: `/workspace/x` is now a file under `/workspace`, not `/x`.
+
 ## 0.2.5
 
 ### Patch Changes
