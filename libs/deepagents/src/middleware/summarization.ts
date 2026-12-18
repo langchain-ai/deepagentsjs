@@ -288,6 +288,24 @@ function isSummaryMessage(msg: BaseMessage): boolean {
 }
 
 /**
+ * Whether `response` is the `{ structuredResponse, messages }` shape returned
+ * by `providerStrategy` / `toolStrategy`. Returning it directly matches
+ * `FilesystemMiddleware` / `SkillsMiddleware` and avoids double-writing
+ * `structuredResponse` on outer-middleware retries, with the trade-off that
+ * `_summarizationEvent` / `_summarizationSessionId` are not persisted on that turn.
+ */
+function hasStructuredResponse(
+  response: unknown,
+): response is { structuredResponse: unknown; messages: unknown[] } {
+  return (
+    typeof response === "object" &&
+    response !== null &&
+    "structuredResponse" in response &&
+    "messages" in response
+  );
+}
+
+/**
  * Reconstruct the effective message list based on any previous summarization event.
  *
  * After summarization, instead of using all messages from state, we use the summary
@@ -1121,8 +1139,9 @@ export function createSummarizationMiddleware(
     let finalSummaryMessage = summaryMessage;
     let finalFilePath = filePath;
 
+    let response: unknown;
     try {
-      await handler({ ...request, messages: modifiedMessages });
+      response = await handler({ ...request, messages: modifiedMessages });
     } catch (err: unknown) {
       if (!isContextOverflow(err)) {
         throw err;
@@ -1151,7 +1170,11 @@ export function createSummarizationMiddleware(
 
       modifiedMessages = [reSumResult.summaryMessage];
 
-      await handler({ ...request, messages: modifiedMessages });
+      response = await handler({ ...request, messages: modifiedMessages });
+    }
+
+    if (hasStructuredResponse(response)) {
+      return response;
     }
 
     return new Command({
