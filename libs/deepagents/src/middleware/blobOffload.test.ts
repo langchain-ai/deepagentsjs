@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { Command } from "@langchain/langgraph";
+import { ChatOpenAI } from "@langchain/openai";
 import { AIMessage, HumanMessage, ToolMessage } from "langchain";
 import { createHash } from "node:crypto";
 
@@ -135,6 +136,110 @@ describe("offloadMessages", () => {
       },
     ]);
     expect((hydrated as ToolMessage).content).toEqual([block]);
+  });
+
+  it("rehydrates raw image URLs from storage without losing the OpenAI detail setting", async () => {
+    const uploadFiles = vi.fn(async (files: Array<[string, Uint8Array]>) =>
+      files.map(([path]) => ({ path, error: null })),
+    );
+    const downloadFiles = vi.fn(async (paths: string[]) =>
+      paths.map((path) => ({
+        path,
+        content: Buffer.from(PNG_BASE64, "base64"),
+        error: null,
+      })),
+    );
+    const backend = fakeBackend({ uploadFiles, downloadFiles });
+    const prefix = "data:image/png;base64,";
+    const url = prefix + PNG_BASE64;
+    const block = {
+      type: "image_url",
+      image_url: { url, detail: "low" },
+    } as const;
+    const message = new HumanMessage({
+      content: [
+        block,
+        { type: "image_url", image_url: { url, detail: "high" } },
+      ],
+    });
+
+    const [stub] = await offloadMessages(
+      [message],
+      backend,
+      "/blobs",
+      new Map(),
+    );
+
+    expect(uploadFiles.mock.calls[0][0].map(([path]) => path)).toEqual([
+      `/blobs/${PNG_DIGEST}`,
+    ]);
+    expect((stub as HumanMessage).content).toEqual([
+      {
+        type: "image_url",
+        image_url: { url: prefix, detail: "low" },
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
+      {
+        type: "image_url",
+        image_url: { url: prefix, detail: "high" },
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
+    ]);
+
+    const [restored] = await hydrateMessages(
+      [stub],
+      backend,
+      "/blobs",
+      new Map(),
+    );
+    expect(downloadFiles).toHaveBeenCalledWith([`/blobs/${PNG_DIGEST}`]);
+    expect((restored as HumanMessage).content).toEqual(message.content);
+
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({
+        id: "chatcmpl-test",
+        object: "chat.completion",
+        created: 0,
+        model: "gpt-4o",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: "OK" },
+            finish_reason: "stop",
+          },
+        ],
+      }),
+    );
+    const model = new ChatOpenAI({
+      model: "gpt-4o",
+      apiKey: "test-key",
+      maxRetries: 0,
+      useResponsesApi: false,
+      configuration: { fetch },
+    });
+    await model.invoke([restored as HumanMessage]);
+    const request = JSON.parse(String(fetch.mock.calls[0][1]?.body));
+    expect(request.messages[0].content).toEqual(message.content);
+  });
+
+  it("leaves remote and malformed image URLs alone", async () => {
+    const backend = fakeBackend({ uploadFiles: vi.fn() });
+    const message = new HumanMessage({
+      content: [
+        { type: "image_url", image_url: "https://example.com/image.png" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,abc" } },
+      ],
+    });
+
+    const [result] = await offloadMessages(
+      [message],
+      backend,
+      "/blobs",
+      new Map(),
+    );
+
+    expect(result).toBe(message);
+    expect(backend.uploadFiles).not.toHaveBeenCalled();
   });
 
   it("uploads identical content only once", async () => {
