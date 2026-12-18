@@ -90,6 +90,8 @@ export interface BackendProtocolV2 extends Omit<
    * @param glob - Optional glob pattern to filter files (e.g., "*.py")
    * @param maxCount - Optional cap on the total number of matches returned.
    *                   When the cap is hit, results are flagged `truncated: true`.
+   * @param options.ignoreCase - Match the pattern case-insensitively (default: false).
+   *                             Only honored when `supportsGrepIgnoreCase` is true.
    * @returns GrepResult with matches on success or error on failure
    */
   grep(
@@ -97,7 +99,14 @@ export interface BackendProtocolV2 extends Omit<
     path?: string | null,
     glob?: string | null,
     maxCount?: number | null,
+    options?: { ignoreCase?: boolean },
   ): MaybePromise<GrepResult>;
+
+  /**
+   * Whether `grep` honors `options.ignoreCase`. The `grep` tool refuses
+   * `ignore_case` on backends that don't set this.
+   */
+  readonly supportsGrepIgnoreCase?: boolean;
 
   /**
    * Structured glob matching returning FileInfo objects.

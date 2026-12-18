@@ -397,6 +397,33 @@ describe("StateBackend", () => {
     expect(grepRes.matches![0].path).toBe("/test.py");
   });
 
+  it("should grep case-insensitively with ignoreCase", () => {
+    const { state, runtime } = makeConfig();
+    const backend = new StateBackend(runtime);
+    Object.assign(
+      state.files,
+      backend.write("/a.txt", "Gmail\nGMAIL\nother").filesUpdate!,
+    );
+
+    expect(backend.grep("gmail", "/").matches).toHaveLength(0);
+    const result = backend.grep("gmail", "/", null, null, { ignoreCase: true });
+    expect(result.matches!.map((m) => m.line)).toEqual([1, 2]);
+  });
+
+  it("should fold case fully with ignoreCase", () => {
+    const { state, runtime } = makeConfig();
+    const backend = new StateBackend(runtime);
+    Object.assign(
+      state.files,
+      backend.write("/a.txt", "Die Straße\nDIE STRASSE").filesUpdate!,
+    );
+
+    const result = backend.grep("strasse", "/", null, null, {
+      ignoreCase: true,
+    });
+    expect(result.matches!.map((m) => m.line)).toEqual([1, 2]);
+  });
+
   it("should return ReadRawResult with v2 shape from readRaw", () => {
     const { state, runtime } = makeConfig();
     const backend = new StateBackend(runtime);

@@ -23,7 +23,11 @@ import type {
   WriteResult,
 } from "./protocol.js";
 import { applyGrepMaxCount } from "./protocol.js";
-import { normalizeReadPagination, performStringReplacement } from "./utils.js";
+import {
+  literalLineMatcher,
+  normalizeReadPagination,
+  performStringReplacement,
+} from "./utils.js";
 
 const CONTEXT_URL_COMMIT_PATH_RE = /^\/context\/([^/]+)\/([0-9a-f]{8})$/;
 const LEGACY_URL_COMMIT_PATH_RE = /^\/hub\/([^/]+)\/([^/:]+):([0-9a-f]{8})$/;
@@ -293,6 +297,8 @@ function mapHubFileOperationError(error: unknown): FileOperationError {
  * absolute changes. Retries are bounded by `MAX_CONFLICT_RETRIES`.
  */
 export class ContextHubBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   private identifier: string;
   private client: Client;
   /** Last durable Hub file state; `null` means the next access must load it. */
@@ -943,7 +949,9 @@ export class ContextHubBackend implements BackendProtocolV2 {
     path: string | null = null,
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
+    const matchesLine = literalLineMatcher(pattern, options.ignoreCase);
     let cache: Record<string, string>;
     try {
       cache = await this.ensureCache();
@@ -970,7 +978,7 @@ export class ContextHubBackend implements BackendProtocolV2 {
       const lines = content.split("\n");
       for (let index = 0; index < lines.length; index++) {
         const line = lines[index];
-        if (line.includes(pattern)) {
+        if (matchesLine(line)) {
           matches.push({ path: `/${filePath}`, line: index + 1, text: line });
         }
       }

@@ -55,6 +55,25 @@ describe("built-in profile registration", () => {
   });
 });
 
+describe("selective delegation profiles", () => {
+  it.each([
+    "openai:gpt-6.1-sol",
+    "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+  ])(
+    "registers %s with selective task and general-purpose descriptions",
+    (spec) => {
+      ensureBuiltinsLoaded();
+      const profile = getHarnessProfile(spec);
+      expect(profile?.toolDescriptionOverrides.task).toContain(
+        "{available_agents}",
+      );
+      expect(profile?.generalPurposeSubagent?.description).toContain(
+        "Do not delegate reviews",
+      );
+    },
+  );
+});
+
 describe("built-in profile content", () => {
   it("opus 4.7 suffix contains <use_parallel_tool_calls>", () => {
     ensureBuiltinsLoaded();

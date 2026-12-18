@@ -1,11 +1,14 @@
 {
   "name": "@langchain/daytona",
-  "version": "0.2.3",
+  "version": "0.3.1",
   "description": "Daytona Sandbox backend for deepagents",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "scripts": {
     "build": "tsdown",
     "clean": "rm -rf dist/ .tsdown/",
@@ -37,7 +40,7 @@
   },
   "homepage": "https://github.com/langchain-ai/deepagentsjs#readme",
   "dependencies": {
-    "@daytona/sdk": "^0.227.0"
+    "@daytona/sdk": "^2.7.0"
   },
   "peerDependencies": {
     "deepagents": ">=1.13.4-rc.0"

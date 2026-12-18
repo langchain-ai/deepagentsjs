@@ -9,7 +9,8 @@
  * @packageDocumentation
  */
 
-import { Daytona, type Sandbox } from "@daytona/sdk";
+import { Daytona, type DaytonaV0Client } from "@daytona/sdk";
+import type { Sandbox } from "@daytona/sdk/v0";
 import {
   BaseSandbox,
   type ExecuteResponse,
@@ -19,8 +20,36 @@ import {
   type BackendFactory,
 } from "deepagents";
 
-import { getAuthCredentials } from "./auth.js";
+import { getAuthCredentials, type DaytonaCredentials } from "./auth.js";
 import { DaytonaSandboxError, type DaytonaSandboxOptions } from "./types.js";
+
+/**
+ * Resolve credentials, wrapping any failure as an `AUTHENTICATION_FAILED` error.
+ */
+function resolveCredentials(
+  auth: DaytonaSandboxOptions["auth"],
+  target: string | undefined,
+): DaytonaCredentials {
+  try {
+    return getAuthCredentials(auth, target);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new DaytonaSandboxError(
+      `Failed to authenticate with Daytona: ${reason}`,
+      "AUTHENTICATION_FAILED",
+      error instanceof Error ? error : undefined,
+    );
+  }
+}
+
+/**
+ * Build the Daytona client this provider uses: the v0 namespace of the
+ * Daytona SDK 2.x, which keeps the 0.x SDK's API. The region (`target`) is
+ * passed per sandbox create instead, since SDK 2.x deprecates it here.
+ */
+function createClient(credentials: DaytonaCredentials): DaytonaV0Client {
+  return new Daytona({ apiKey: credentials.apiKey }).v0;
+}
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -70,7 +99,7 @@ function shellQuote(value: string): string {
  */
 export class DaytonaSandbox extends BaseSandbox {
   /** Private reference to the Daytona client */
-  #daytona: Daytona | null = null;
+  #daytona: DaytonaV0Client | null = null;
 
   /** Private reference to the underlying Daytona Sandbox instance */
   #sandbox: Sandbox | null = null;
@@ -126,7 +155,7 @@ export class DaytonaSandbox extends BaseSandbox {
    * const daytonaClient = sandbox.client; // Access the raw Daytona client
    * ```
    */
-  get client(): Daytona {
+  get client(): DaytonaV0Client {
     if (!this.#daytona) {
       throw new DaytonaSandboxError(
         "Daytona client not initialized. Call initialize() or use DaytonaSandbox.create()",
@@ -203,34 +232,20 @@ export class DaytonaSandbox extends BaseSandbox {
       );
     }
 
-    // Get authentication credentials
-    let credentials: { apiKey: string; apiUrl: string; target?: string };
-    try {
-      credentials = getAuthCredentials(
-        this.#options.auth,
-        this.#options.target,
-      );
-    } catch (error) {
-      throw new DaytonaSandboxError(
-        "Failed to authenticate with Daytona. Check your API key configuration.",
-        "AUTHENTICATION_FAILED",
-        error instanceof Error ? error : undefined,
-      );
-    }
+    const credentials = resolveCredentials(
+      this.#options.auth,
+      this.#options.target,
+    );
 
     try {
-      // Create Daytona client
-      this.#daytona = new Daytona({
-        apiKey: credentials.apiKey,
-        apiUrl: credentials.apiUrl,
-        target: credentials.target,
-      });
+      this.#daytona = createClient(credentials);
 
       // Determine if we're creating from image or snapshot
       if (this.#options.image) {
         // Create from image (allows custom resources)
         const createOptions: {
           image: string;
+          target?: string;
           language?: string;
           envVars?: Record<string, string>;
           autoStopInterval?: number;
@@ -240,6 +255,7 @@ export class DaytonaSandbox extends BaseSandbox {
           resources?: { cpu?: number; memory?: number; disk?: number };
         } = {
           image: this.#options.image,
+          target: credentials.target,
           language: this.#options.language ?? "typescript",
         };
 
@@ -272,6 +288,7 @@ export class DaytonaSandbox extends BaseSandbox {
       } else {
         // Create from snapshot (default, simpler approach)
         const createOptions: {
+          target?: string;
           language?: string;
           snapshot?: string;
           envVars?: Record<string, string>;
@@ -280,6 +297,7 @@ export class DaytonaSandbox extends BaseSandbox {
           autoDeleteInterval?: number;
           labels?: Record<string, string>;
         } = {
+          target: credentials.target,
           language: this.#options.language ?? "typescript",
         };
 
@@ -611,7 +629,7 @@ export class DaytonaSandbox extends BaseSandbox {
    * Used internally by the static `connect()` method.
    */
   #setFromExisting(
-    daytona: Daytona,
+    daytona: DaytonaV0Client,
     existingSandbox: Sandbox,
     sandboxId: string,
   ): void {
@@ -694,22 +712,9 @@ export class DaytonaSandbox extends BaseSandbox {
     labels: Record<string, string>,
     options?: Pick<DaytonaSandboxOptions, "auth" | "target">,
   ): Promise<number> {
-    let credentials: { apiKey: string; apiUrl: string; target?: string };
-    try {
-      credentials = getAuthCredentials(options?.auth, options?.target);
-    } catch (error) {
-      throw new DaytonaSandboxError(
-        "Failed to authenticate with Daytona. Check your API key configuration.",
-        "AUTHENTICATION_FAILED",
-        error instanceof Error ? error : undefined,
-      );
-    }
-
-    const daytona = new Daytona({
-      apiKey: credentials.apiKey,
-      apiUrl: credentials.apiUrl,
-      target: credentials.target,
-    });
+    const daytona = createClient(
+      resolveCredentials(options?.auth, options?.target),
+    );
 
     const sandboxes: Sandbox[] = [];
     for await (const sandbox of daytona.list({ labels })) {
@@ -749,24 +754,10 @@ export class DaytonaSandbox extends BaseSandbox {
     id: string,
     options?: Pick<DaytonaSandboxOptions, "auth" | "target" | "timeout">,
   ): Promise<DaytonaSandbox> {
-    // Get authentication credentials
-    let credentials: { apiKey: string; apiUrl: string; target?: string };
-    try {
-      credentials = getAuthCredentials(options?.auth, options?.target);
-    } catch (error) {
-      throw new DaytonaSandboxError(
-        "Failed to authenticate with Daytona. Check your API key configuration.",
-        "AUTHENTICATION_FAILED",
-        error instanceof Error ? error : undefined,
-      );
-    }
+    const credentials = resolveCredentials(options?.auth, options?.target);
 
     try {
-      const daytona = new Daytona({
-        apiKey: credentials.apiKey,
-        apiUrl: credentials.apiUrl,
-        target: credentials.target,
-      });
+      const daytona = createClient(credentials);
 
       const existingSandbox = await daytona.get(id);
 

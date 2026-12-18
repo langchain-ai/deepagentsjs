@@ -1,5 +1,51 @@
 # deepagents-acp
 
+## 0.1.47
+
+### Patch Changes
+
+- Updated dependencies [[`20d3ecd`](https://github.com/langchain-ai/deepagentsjs/commit/20d3ecd9d9b6fb056c5b72727e13f2b6eeaf64ea), [`147e3fc`](https://github.com/langchain-ai/deepagentsjs/commit/147e3fc9c89adf1a7adf4b97c0ed7fd599db4311)]:
+  - deepagents@1.17.3
+
+## 0.1.46
+
+### Patch Changes
+
+- [#1102](https://github.com/langchain-ai/deepagentsjs/pull/1102) [`9bd1bc4`](https://github.com/langchain-ai/deepagentsjs/commit/9bd1bc4e66069af7fce4e7ca69074e44c2ae79e0) Thanks [@hntrl](https://github.com/hntrl)! - fix(acp): change the CLI's default model from `claude-sonnet-4-5-20250929` to `claude-sonnet-4-6`, because Anthropic retires Claude Sonnet 4.5 on the Claude API on November 30, 2026
+- Updated dependencies [[`680b097`](https://github.com/langchain-ai/deepagentsjs/commit/680b097afe19f813547ef8e539a9a5ac3d1a4061), [`c75cefa`](https://github.com/langchain-ai/deepagentsjs/commit/c75cefac3d616a631542f97b592229fdafdbae80), [`61b0f0e`](https://github.com/langchain-ai/deepagentsjs/commit/61b0f0e3519e4758ae3a1a1e03d7f3aa2eaaea21)]:
+  - deepagents@1.17.2
+
+## 0.1.45
+
+### Patch Changes
+
+- [#557](https://github.com/langchain-ai/deepagentsjs/pull/557) [`e21fb23`](https://github.com/langchain-ai/deepagentsjs/commit/e21fb23ec369c87f79e2bb01ef116f791431d662) Thanks [@johannes117](https://github.com/johannes117)! - fix(acp): run the filesystem backend in virtual mode so tool searches stay within the workspace instead of scanning (and crashing on) the host filesystem
+- Updated dependencies [[`e21fb23`](https://github.com/langchain-ai/deepagentsjs/commit/e21fb23ec369c87f79e2bb01ef116f791431d662), [`e261b7c`](https://github.com/langchain-ai/deepagentsjs/commit/e261b7c94625993947b591e37ed501c2d8f206ec), [`2dd1d79`](https://github.com/langchain-ai/deepagentsjs/commit/2dd1d79860c5d1dcd83cd22c8e5171dbc6d188af), [`a979eb9`](https://github.com/langchain-ai/deepagentsjs/commit/a979eb96c0066ccd18d43006f60e80e1c0911430), [`cc136b0`](https://github.com/langchain-ai/deepagentsjs/commit/cc136b0ef58f326066b018e18a2ed95e12b3f4a9), [`ea4e981`](https://github.com/langchain-ai/deepagentsjs/commit/ea4e981cedc5e79cbcad3fb45448e63b5c83afd6), [`d2f82ca`](https://github.com/langchain-ai/deepagentsjs/commit/d2f82ca52696198bf86819b6c3210fd9fd46e857)]:
+  - deepagents@1.17.1
+
+## 0.1.44
+
+### Patch Changes
+
+- [#1058](https://github.com/langchain-ai/deepagentsjs/pull/1058) [`06fa9a9`](https://github.com/langchain-ai/deepagentsjs/commit/06fa9a9a91dedb7ac67c2838a5d349cdbc448c59) Thanks [@byhow](https://github.com/byhow)! - `session/load` reads the thread's messages through the agent's state instead of the raw checkpoint, so it replays the agent's replies and tool calls now that deep agents store messages as deltas. The `@langchain/langgraph` peer floor rises to `^1.6.1`, as in `deepagents`.
+- Updated dependencies [[`eed9717`](https://github.com/langchain-ai/deepagentsjs/commit/eed97173355dfb7a03ed7dc6cd062381c53a8584), [`06fa9a9`](https://github.com/langchain-ai/deepagentsjs/commit/06fa9a9a91dedb7ac67c2838a5d349cdbc448c59)]:
+  - deepagents@1.17.0
+
+## 0.1.43
+
+### Patch Changes
+
+- [#1064](https://github.com/langchain-ai/deepagentsjs/pull/1064) [`035f19b`](https://github.com/langchain-ai/deepagentsjs/commit/035f19b1b386add02ee3aaa8af429bb85baf8bfa) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - fix(acp): ask for tool permission before the tool runs, and refuse when the request fails
+  
+  The permission prompt now runs inside the agent, in front of each of the agent's tool calls, so the tool does not start until the user allows it. A failed permission request, including one from a client that does not implement `session/request_permission`, now rejects the call instead of approving it, as does an option the server did not offer. `langchain` is now a peer dependency.
+
+## 0.1.42
+
+### Patch Changes
+
+- Updated dependencies [[`a7cb900`](https://github.com/langchain-ai/deepagentsjs/commit/a7cb90020ca886a533279774b1b7d9ee110060bf), [`b9501d4`](https://github.com/langchain-ai/deepagentsjs/commit/b9501d4824e424d31e9786273e674a8f51243019), [`cca721d`](https://github.com/langchain-ai/deepagentsjs/commit/cca721d0289ca0f9eb1c483e2cbff1bc7dc07b81), [`2a9144b`](https://github.com/langchain-ai/deepagentsjs/commit/2a9144b4ceb801936e217037483020542bc1a937)]:
+  - deepagents@1.16.5
+
 ## 0.1.41
 
 ### Patch Changes

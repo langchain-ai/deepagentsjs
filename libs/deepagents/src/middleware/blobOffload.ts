@@ -3,8 +3,9 @@
  * blocks to the backend.
  *
  * Binary blocks are written to `/blobs/<sha256>` and replaced in state with a
- * `deepagents_blob` reference. Model requests are rehydrated from the backend
- * (or a per-run cache), so checkpoints never carry the base64 payload.
+ * reference in the block's `metadata`, under `deepagents_blob`. Model requests
+ * are rehydrated from the backend (or a per-run cache), so checkpoints never
+ * carry the base64 payload.
  */
 
 import { createHash } from "node:crypto";
@@ -16,8 +17,14 @@ import type {
   FileUploadResponse,
 } from "../backends/protocol.js";
 
-/** Content block key holding the SHA-256 digest of an offloaded payload. */
+/**
+ * Key in a content block's `metadata` holding the SHA-256 digest of an
+ * offloaded payload. Stubs written before references moved to `metadata` hold
+ * it at the top level of the block; both are read.
+ */
 export const BLOB_REF_KEY = "deepagents_blob";
+
+const METADATA_KEY = "metadata";
 
 const MISSING_BLOB_TEXT =
   "[Binary content from an earlier read_file call is no longer available. Re-read the file if you still need it.]";
@@ -31,6 +38,37 @@ type Block = Record<string, unknown> & { type: string };
 /** Whether `reference` is a well-formed digest string. */
 function isDigest(reference: unknown): reference is string {
   return typeof reference === "string" && DIGEST_RE.test(reference);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function withRef(block: Block, digest: string): Block {
+  const metadata = isRecord(block[METADATA_KEY]) ? block[METADATA_KEY] : {};
+  return { ...block, [METADATA_KEY]: { ...metadata, [BLOB_REF_KEY]: digest } };
+}
+
+/** The record holding a block's blob reference: its `metadata`, or the block itself for a legacy stub. */
+function refHolder(block: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(block)) return undefined;
+  const metadata = block[METADATA_KEY];
+  if (isRecord(metadata) && BLOB_REF_KEY in metadata) return metadata;
+  return BLOB_REF_KEY in block ? block : undefined;
+}
+
+/** `block` without its blob reference, dropping `metadata` when nothing else is left in it. */
+function withoutRef(block: Block): Block {
+  const { [BLOB_REF_KEY]: _ref, [METADATA_KEY]: metadata, ...rest } = block;
+  if (!isRecord(metadata)) {
+    return metadata === undefined
+      ? rest
+      : { ...rest, [METADATA_KEY]: metadata };
+  }
+  const { [BLOB_REF_KEY]: _nested, ...kept } = metadata;
+  return Object.keys(kept).length > 0
+    ? { ...rest, [METADATA_KEY]: kept }
+    : rest;
 }
 
 function isValidBase64(value: string): boolean {
@@ -144,7 +182,7 @@ function stubMessages(
       if (digest === undefined) return block;
       changed = true;
       const { data: _data, ...rest } = block;
-      return { ...rest, [BLOB_REF_KEY]: digest };
+      return withRef(rest, digest);
     });
     if (!changed) return message;
 
@@ -299,7 +337,7 @@ function referencedDigests(messages: readonly unknown[]): string[] {
     const blocks = contentBlocks(message);
     if (!blocks) continue;
     for (const block of blocks) {
-      const ref = block?.[BLOB_REF_KEY];
+      const ref = refHolder(block)?.[BLOB_REF_KEY];
       if (isDigest(ref)) digests.add(ref);
     }
   }
@@ -343,11 +381,7 @@ function acceptDownloads(
 function messageHasRefs(message: unknown): boolean {
   const blocks = contentBlocks(message);
   return (
-    blocks != null &&
-    blocks.some(
-      (block) =>
-        block != null && typeof block === "object" && BLOB_REF_KEY in block,
-    )
+    blocks != null && blocks.some((block) => refHolder(block) !== undefined)
   );
 }
 
@@ -405,16 +439,16 @@ function restorePayloads(
   payloads: Map<string, string>,
 ): unknown[] {
   const hydrate = (block: Block): unknown => {
-    const ref = block[BLOB_REF_KEY];
-    if (ref === undefined) return block;
+    const holder = refHolder(block);
+    if (holder === undefined) return block;
+    const ref = holder[BLOB_REF_KEY];
     // Validate before use as a Map key — an unhashable shape degrades to the
     // missing-blob notice below rather than throwing.
     const payload = isDigest(ref) ? payloads.get(ref) : undefined;
     if (payload === undefined) {
       return { type: "text", text: MISSING_BLOB_TEXT };
     }
-    const { [BLOB_REF_KEY]: _ref, ...rest } = block;
-    return { ...rest, data: payload };
+    return { ...withoutRef(block), data: payload };
   };
 
   return messages.map((message) => {

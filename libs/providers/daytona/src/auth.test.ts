@@ -107,16 +107,34 @@ describe("auth", () => {
       const credentials = getAuthCredentials(
         {
           apiKey: "explicit-api-key",
-          apiUrl: "https://custom.api.io",
+          apiUrl: "https://app.daytona.io/api/",
         },
         "eu",
       );
 
       expect(credentials).toEqual({
         apiKey: "explicit-api-key",
-        apiUrl: "https://custom.api.io",
+        apiUrl: "https://app.daytona.io/api/",
         target: "eu",
       });
+    });
+
+    it("should reject a custom API URL", () => {
+      expect(() =>
+        getAuthCredentials({
+          apiKey: "explicit-api-key",
+          apiUrl: "https://custom.api.io",
+        }),
+      ).toThrow("Custom Daytona API URLs are not supported");
+    });
+
+    it("should reject a custom API URL from the environment", () => {
+      process.env.DAYTONA_API_KEY = "test-api-key";
+      process.env.DAYTONA_API_URL = "https://self-hosted.example.com/api";
+
+      expect(() => getAuthCredentials()).toThrow(
+        "Custom Daytona API URLs are not supported",
+      );
     });
   });
 });

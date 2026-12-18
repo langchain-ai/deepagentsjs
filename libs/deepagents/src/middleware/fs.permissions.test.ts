@@ -323,7 +323,7 @@ describe("fs tool permissions", () => {
         file_path: "/workspace/file.txt",
       });
       expect(result).toBeDefined();
-      expect(backend.read).toHaveBeenCalledWith("/workspace/file.txt", 0, 100);
+      expect(backend.read).toHaveBeenCalledWith("/workspace/file.txt", 0, 1000);
     });
   });
 

@@ -7,8 +7,8 @@
 #     -e TAVILY_API_KEY=your-key \
 #     async-subagent-server
 
-FROM node:26-alpine AS base
-RUN corepack enable && corepack prepare pnpm@latest --activate
+FROM node:26.15.1-alpine AS base
+RUN npm install --global pnpm@10.29.2
 
 # Install dependencies — only copy what's needed for the install step
 # so Docker can cache this layer independently of source changes.

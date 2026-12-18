@@ -122,7 +122,9 @@ describe("offloadBinaryContent + StateBackend routing", () => {
 
     const [block] = result.content as Array<Record<string, unknown>>;
     expect(block.data).toBeUndefined();
-    expect(typeof block[BLOB_REF_KEY]).toBe("string");
+    expect(
+      typeof (block.metadata as Record<string, unknown>)[BLOB_REF_KEY],
+    ).toBe("string");
   });
 });
 
@@ -172,7 +174,11 @@ describe("wrapModelCall + offloadBinaryContent", () => {
     };
     expect(update.messages).toHaveLength(1);
     expect(update.messages[0].content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
     // The original HumanMessage in state is untouched; only the returned
     // Command's replacement carries the stubbed content.
@@ -248,7 +254,11 @@ describe("wrapModelCall + offloadBinaryContent", () => {
       (m) => (m as HumanMessage).id === "h1",
     ) as unknown as HumanMessage;
     expect(replacement.content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
   });
 });
@@ -285,7 +295,11 @@ describe("blob references from another agent", () => {
 
   const reference = new ToolMessage({
     content: [
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ] as never,
     tool_call_id: "call_1",
     name: "read_file",

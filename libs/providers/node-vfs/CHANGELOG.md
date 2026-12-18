@@ -1,5 +1,11 @@
 # @langchain/node-vfs
 
+## 0.2.5
+
+### Patch Changes
+
+- [#1143](https://github.com/langchain-ai/deepagentsjs/pull/1143) [`20d3ecd`](https://github.com/langchain-ai/deepagentsjs/commit/20d3ecd9d9b6fb056c5b72727e13f2b6eeaf64ea) Thanks [@hntrl](https://github.com/hntrl)! - `VfsBackend.grep` supports the `ignoreCase` option for case-insensitive literal search.
+
 ## 0.2.4
 
 ## 0.2.4-rc.0

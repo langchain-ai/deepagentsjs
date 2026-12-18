@@ -36,10 +36,7 @@ async function* asyncIterator<T>(items: T[]): AsyncIterableIterator<T> {
 vi.mock("@daytona/sdk", () => {
   return {
     Daytona: class MockDaytona {
-      create = mockDaytonaInstance.create;
-      get = mockDaytonaInstance.get;
-      list = mockDaytonaInstance.list;
-      delete = mockDaytonaInstance.delete;
+      v0 = mockDaytonaInstance;
     },
   };
 });
@@ -49,6 +46,7 @@ describe("DaytonaSandbox", () => {
 
   beforeEach(() => {
     process.env.DAYTONA_API_KEY = "test-api-key";
+    delete process.env.DAYTONA_API_URL;
     vi.clearAllMocks();
     mockSandbox.process.executeCommand.mockResolvedValue({
       result: "",
@@ -113,6 +111,24 @@ describe("DaytonaSandbox", () => {
 
       await expect(sandbox.initialize()).rejects.toThrow(
         "Failed to authenticate with Daytona",
+      );
+    });
+
+    it("should name the reason when the API URL is not Daytona Cloud", async () => {
+      process.env.DAYTONA_API_URL = "https://self-hosted.example.com/api";
+      const sandbox = new DaytonaSandbox();
+
+      await expect(sandbox.initialize()).rejects.toThrow(
+        "Custom Daytona API URLs are not supported",
+      );
+      expect(mockDaytonaInstance.create).not.toHaveBeenCalled();
+    });
+
+    it("should pass the target region on create", async () => {
+      await DaytonaSandbox.create({ target: "eu" });
+
+      expect(mockDaytonaInstance.create).toHaveBeenCalledWith(
+        expect.objectContaining({ target: "eu" }),
       );
     });
   });

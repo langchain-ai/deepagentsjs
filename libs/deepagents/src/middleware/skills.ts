@@ -86,14 +86,13 @@ import type {
   BackendFactory,
   BackendProtocolV2,
 } from "../backends/protocol.js";
-import { resolveBackend } from "../backends/protocol.js";
+import { isSandboxBackend, resolveBackend } from "../backends/protocol.js";
 import type { StateBackend } from "../backends/state.js";
 import type { BaseStore } from "@langchain/langgraph-checkpoint";
 import { filesValue } from "../values.js";
 import { adaptBackendProtocol } from "../backends/utils.js";
 import { ConfigurationError } from "../errors.js";
 import { getModelProvider } from "../utils.js";
-import { DEFAULT_READ_LINE_LIMIT } from "./fs.js";
 // Security: Maximum size for SKILL.md files to prevent DoS attacks (10MB)
 export const MAX_SKILL_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -416,9 +415,9 @@ const SKILLS_SYSTEM_PROMPT = context`
 
   1. **Recognize when a skill applies**: Check if the user's task matches any skill's description
   2. **Read the skill's full instructions**: Use \`read_file\` on the path shown in the skill list above.
-     Pass \`limit=${DEFAULT_SKILL_READ_LINE_LIMIT}\` since the default of ${DEFAULT_READ_LINE_LIMIT} lines is too small for most skill files.
+     Read the entire file, continuing with \`offset\`/\`limit\` if the result is truncated.
   3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples
-  4. **Access supporting files**: Skills may include scripts, configs, or reference docs - use absolute paths
+  4. **Access supporting files**: Resolve relative paths in a skill's instructions against the directory containing its SKILL.md, then use the resolved paths to read helper scripts, configs, or reference docs
 
   **When to Use Skills:**
   - When the user's request matches a skill's domain (e.g., "research X" → web-research skill)
@@ -428,8 +427,8 @@ const SKILLS_SYSTEM_PROMPT = context`
   - Each SKILL.md tells you exactly what the skill does and how to use it
   - The skill list above shows the full path for each skill's SKILL.md file
 
-  **Executing Skill Scripts:**
-  Skills may contain scripts or other executable files. Always use absolute paths from the skill list.
+  **Skill Scripts:**
+  Skills may contain scripts or other executable files. {skill_script_usage}
 
   **Example Workflow:**
 
@@ -438,7 +437,7 @@ const SKILLS_SYSTEM_PROMPT = context`
   1. Check available skills above → See "web-research" skill with its full path
   2. Read the full skill file: \`read_file(file_path, limit=${DEFAULT_SKILL_READ_LINE_LIMIT})\`
   3. Follow the skill's research workflow (search → organize → synthesize)
-  4. Use any helper scripts with absolute paths
+  4. Resolve supporting file paths against the skill's directory before using them
 
   Remember: Skills are tools to make you more capable and consistent. When in doubt, check if a skill exists for the task!
 `;
@@ -836,22 +835,58 @@ async function loadSkills(
 }
 
 /**
+ * Whether `path` is a `SKILL.md` directly in one of `sources`, or in a direct
+ * subdirectory of one: the two places {@link listSkillsFromBackend} finds a
+ * skill.
+ *
+ * `skillsMetadata` can come from a run's input or another middleware, so a
+ * skill's `path` is checked before it is pinned; otherwise a pin could read
+ * any file the backend serves, outside the skill sources and the filesystem
+ * permission rules.
+ */
+function isSkillPathInSources(
+  path: string,
+  sources: readonly string[],
+): boolean {
+  return sources.some((source) => {
+    const pathSep = source.includes("\\") ? "\\" : "/";
+    const prefix =
+      source.endsWith("/") || source.endsWith("\\")
+        ? source
+        : `${source}${pathSep}`;
+    if (!path.startsWith(prefix)) return false;
+    const rest = path.slice(prefix.length);
+    if (rest === "SKILL.md") return true;
+    const suffix = `${pathSep}SKILL.md`;
+    if (!rest.endsWith(suffix)) return false;
+    const directory = rest.slice(0, -suffix.length);
+    // One path segment, and not one Windows could resolve to `.` or `..`
+    // by trimming trailing dots and spaces.
+    return !/[/\\]/.test(directory) && !/^[. ]*$/.test(directory);
+  });
+}
+
+/**
  * Return a message pinning each skill `names` refers to, in first-seen order.
  *
- * Skips a name that isn't in `skills`, and a skill whose `SKILL.md` is
- * missing, unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
+ * Skips a name that isn't in `skills`, a skill whose `path` isn't a
+ * `SKILL.md` in one of `sources`, and a skill whose `SKILL.md` is missing,
+ * unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
  */
 async function buildPinnedSkillMessages(
   backend: AnyBackendProtocol,
   names: readonly string[],
   skills: readonly SkillMetadata[],
+  sources: readonly string[],
 ): Promise<HumanMessage[]> {
   const adaptedBackend = adaptBackendProtocol(backend);
   const skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
   // Consider logging a skipped pin once we have a proper logging solution
   const skillsToPin = [...new Set(names)].flatMap((name) => {
     const skill = skillsByName.get(name);
-    return skill === undefined ? [] : [skill];
+    return skill === undefined || !isSkillPathInSources(skill.path, sources)
+      ? []
+      : [skill];
   });
   // A backend that throws rather than returning an error is skipped too, so a
   // failed read never fails the run and leaves the pin pending.
@@ -1587,7 +1622,9 @@ function openaiAdditionalTools(
  * ```
  *
  * Pins resolve against the skills loaded for the thread, so reset
- * `skillsMetadata` in the same input to pin a skill added since. See
+ * `skillsMetadata` in the same input to pin a skill added since. A pin only
+ * reads a `SKILL.md` in one of `sources`; one whose `path` is elsewhere is
+ * skipped. See
  * {@link pinnedSkillsValue}.
  *
  * ## Skill tools
@@ -1676,6 +1713,7 @@ export function createSkillsMiddleware<TContext = unknown>(
         resolvedBackend,
         pinnedNames,
         skillsMetadata,
+        sources,
       );
       return {
         ...(needsLoad && { skillsMetadata }),
@@ -1693,11 +1731,23 @@ export function createSkillsMiddleware<TContext = unknown>(
       // Format skills section
       const skillsLocations = formatSkillsLocations(sources);
       const skillsList = formatSkillsList(skillsMetadata, sources);
+      const resolvedBackend =
+        typeof backend === "function"
+          ? await resolveBackend(backend, {
+              ...request.runtime,
+              state: request.state,
+            })
+          : backend;
+      const skillScriptUsage = isSandboxBackend(resolvedBackend)
+        ? "You can read or execute scripts using their resolved paths. Only execute scripts whose paths are accessible to the shell; translate host-mapped paths when needed. Read backend-only virtual files with `read_file` instead."
+        : "Read scripts with `read_file`; this backend does not support execution.";
 
       const skillsSection = SKILLS_SYSTEM_PROMPT.replace(
-        "{skills_locations}",
-        skillsLocations,
-      ).replace("{skills_list}", skillsList);
+        "{skill_script_usage}",
+        skillScriptUsage,
+      )
+        .replace("{skills_locations}", skillsLocations)
+        .replace("{skills_list}", skillsList);
 
       // Combine with existing system message
       const newSystemMessage = request.systemMessage.concat(skillsSection);
