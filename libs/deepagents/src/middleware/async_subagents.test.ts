@@ -23,6 +23,7 @@ import {
   extractCallbackContext,
   launchingAgent,
   notificationContent,
+  notifyParent,
   traceHeaders,
   ClientCache,
   TERMINAL_STATUSES,
@@ -383,6 +384,7 @@ function createMockClientCache(agentMap: Record<string, AsyncSubAgent>) {
   const runsCancel = vi.fn();
   // A finished run's thread is idle unless a test says otherwise.
   const threadsGet = vi.fn().mockResolvedValue({ status: "idle", values: {} });
+  const threadsSearch = vi.fn().mockResolvedValue([]);
   const runsList = vi.fn();
 
   clientInstance.threads.create = threadsCreate;
@@ -390,6 +392,7 @@ function createMockClientCache(agentMap: Record<string, AsyncSubAgent>) {
   clientInstance.runs.get = runsGet;
   clientInstance.runs.cancel = runsCancel;
   clientInstance.threads.get = threadsGet;
+  clientInstance.threads.search = threadsSearch;
   clientInstance.runs.list = runsList;
 
   return {
@@ -399,9 +402,156 @@ function createMockClientCache(agentMap: Record<string, AsyncSubAgent>) {
     runsGet,
     runsCancel,
     threadsGet,
+    threadsSearch,
     runsList,
   };
 }
+
+describe("projected thread reads", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function check(cache: ClientCache) {
+    const task = makeTask();
+    const result = (await buildCheckTool(cache).invoke(
+      { taskId: task.taskId },
+      asyncAgentToolInvokeConfig("check", {
+        asyncTasks: { [task.taskId]: task },
+      }),
+    )) as Command;
+    return JSON.parse(
+      ((result.update as Record<string, unknown>).messages as ToolMessage[])[0]
+        .content as string,
+    );
+  }
+
+  it.each([
+    [{ type: "ai", content: "Latest answer" }, "Latest answer"],
+    [null, "(completed with no output messages)"],
+    [undefined, "(completed with no output messages)"],
+  ])(
+    "uses only the extracted last message: %j",
+    async (lastMessage, expected) => {
+      const { cache, runsGet, threadsSearch, threadsGet } =
+        createMockClientCache({
+          researcher: makeAgent(),
+        });
+      runsGet.mockResolvedValue({ run_id: "run-1", status: "success" });
+      threadsSearch.mockResolvedValue([
+        {
+          thread_id: "thread-1",
+          status: "idle",
+          interrupts: {},
+          extracted: { last_message: lastMessage },
+          values: {
+            messages: [{ type: "ai", content: "Do not use full values" }],
+          },
+        },
+      ]);
+
+      expect((await check(cache)).result).toBe(expected);
+      expect(threadsSearch).toHaveBeenCalledWith({
+        ids: ["thread-1"],
+        limit: 1,
+        select: ["thread_id", "status", "interrupts"],
+        extract: { last_message: "values.messages[-1]" },
+        signal: undefined,
+      });
+      expect(threadsGet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { threads: [] },
+    { threads: [{ thread_id: "thread-1", status: "idle" }] },
+    { threads: [{ thread_id: "thread-1", status: "idle", extracted: null }] },
+  ])(
+    "falls back to get for an unavailable projection: $threads",
+    async ({ threads }) => {
+      const { cache, runsGet, threadsSearch, threadsGet } =
+        createMockClientCache({
+          researcher: makeAgent(),
+        });
+      runsGet.mockResolvedValue({ run_id: "run-1", status: "success" });
+      threadsSearch.mockResolvedValue(threads);
+      threadsGet.mockResolvedValue({
+        status: "idle",
+        values: {
+          messages: [
+            { content: "Earlier answer" },
+            { content: "Fallback answer" },
+          ],
+        },
+      });
+
+      expect((await check(cache)).result).toBe("Fallback answer");
+      expect(threadsGet).toHaveBeenCalledWith("thread-1", {
+        signal: undefined,
+      });
+    },
+  );
+
+  it("preserves interrupts from projected threads", async () => {
+    const { cache, runsGet, threadsSearch, threadsGet } = createMockClientCache(
+      {
+        researcher: makeAgent(),
+      },
+    );
+    runsGet.mockResolvedValue({ run_id: "run-1", status: "success" });
+    threadsSearch.mockResolvedValue([
+      {
+        thread_id: "thread-1",
+        status: "interrupted",
+        interrupts: { child: [{ id: "approval", value: "Approve?" }] },
+        extracted: { last_message: null },
+      },
+    ]);
+
+    expect(await check(cache)).toMatchObject({
+      status: "waiting",
+      interrupts: [{ id: "approval", value: "Approve?" }],
+    });
+    expect(threadsGet).not.toHaveBeenCalled();
+  });
+
+  it.each(["idle", "error", "busy", "interrupted", "hidden"])(
+    "reads only status before notifying a %s parent",
+    async (status) => {
+      const client = new Client();
+      const prototype = Object.getPrototypeOf(client.threads);
+      const search = vi
+        .spyOn(prototype, "search")
+        .mockResolvedValue(
+          status === "hidden" ? [] : [{ thread_id: "parent", status }],
+        );
+      const get = vi
+        .spyOn(prototype, "get")
+        .mockResolvedValue({ status: "idle" });
+      const create = vi
+        .spyOn(Object.getPrototypeOf(client.runs), "create")
+        .mockResolvedValue({});
+
+      await notifyParent(
+        {
+          metadata: { parent_thread_id: "parent", parent_assistant_id: "lead" },
+        },
+        { task_id: "thread-1", agent_name: "researcher", status: "success" },
+      );
+
+      expect(search).toHaveBeenCalledWith({
+        ids: ["parent"],
+        limit: 1,
+        select: ["thread_id", "status"],
+        signal: undefined,
+      });
+      expect(get).toHaveBeenCalledTimes(status === "hidden" ? 1 : 0);
+      expect(create).toHaveBeenCalledTimes(
+        ["idle", "error", "hidden"].includes(status) ? 1 : 0,
+      );
+    },
+  );
+});
 
 describe("buildStartTool", () => {
   const agentMap = { researcher: makeAgent() };
@@ -2144,6 +2294,9 @@ describe("status updates while the parent runs", () => {
   /** Spy on every SDK client's `runs.get` and `threads.get`. */
   function mockServer(run: Record<string, unknown>, thread: unknown) {
     const client = new Client({ apiUrl: "https://example.langsmith.dev" });
+    vi.spyOn(Object.getPrototypeOf(client.threads), "search").mockResolvedValue(
+      [],
+    );
     vi.spyOn(Object.getPrototypeOf(client.runs), "get").mockResolvedValue(run);
     vi.spyOn(Object.getPrototypeOf(client.threads), "get").mockResolvedValue(
       thread,
@@ -2346,6 +2499,9 @@ describe("status updates the parent can't read", () => {
 
   function spyServer() {
     const client = new Client({ apiUrl: "https://example.langsmith.dev" });
+    vi.spyOn(Object.getPrototypeOf(client.threads), "search").mockResolvedValue(
+      [],
+    );
     return {
       runsGet: vi.spyOn(Object.getPrototypeOf(client.runs), "get"),
       threadsGet: vi.spyOn(Object.getPrototypeOf(client.threads), "get"),
@@ -2672,6 +2828,10 @@ describe("queued follow-ups", () => {
   describe("an earlier run's notification", () => {
     function mockServer(run: Record<string, unknown>, thread: unknown) {
       const client = new Client({ apiUrl: "https://example.langsmith.dev" });
+      vi.spyOn(
+        Object.getPrototypeOf(client.threads),
+        "search",
+      ).mockResolvedValue([]);
       vi.spyOn(Object.getPrototypeOf(client.runs), "get").mockResolvedValue(
         run,
       );
