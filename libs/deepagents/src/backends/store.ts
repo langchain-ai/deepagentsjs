@@ -8,7 +8,7 @@ import {
   getCurrentTaskInput,
   getStore as getLangGraphStore,
 } from "@langchain/langgraph";
-import type { BaseStore, PutOperation } from "@langchain/langgraph-checkpoint";
+import type { BaseStore } from "@langchain/langgraph-checkpoint";
 import type {
   BackendOptions,
   BackendProtocolV2,
@@ -655,14 +655,11 @@ export class StoreBackend implements BackendProtocolV2 {
       return { error: `Error: File '${filePath}' not found` };
     }
 
-    const deleteOperations: PutOperation[] = keys.map((key) => ({
-      namespace,
-      key,
-      value: null,
-    }));
-
     try {
-      await store.batch(deleteOperations);
+      // One `delete` per key: the store a graph run hands out
+      // (`AsyncBatchedStore`) has no `batch`, and it merges these calls
+      // into one batch itself.
+      await Promise.all(keys.map((key) => store.delete(namespace, key)));
     } catch (error) {
       const message =
         typeof error === "object" &&
