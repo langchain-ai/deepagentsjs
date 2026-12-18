@@ -103,6 +103,10 @@ export {
   scrubUnsupportedMultimodalContent,
   multimodalBlockSupported,
   MULTIMODAL_BLOCK_TYPES,
+  // Anthropic prompt-cache keep-alive middleware
+  anthropicCacheKeepaliveMiddleware,
+  CACHE_KEEPALIVE_PING_TAG,
+  type AnthropicCacheKeepaliveMiddlewareOptions,
   // Other middleware types
   type FilesystemMiddlewareOptions,
   type FsToolName,

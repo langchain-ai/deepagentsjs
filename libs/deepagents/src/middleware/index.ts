@@ -79,6 +79,12 @@ export {
 } from "./async_subagents.js";
 
 export {
+  anthropicCacheKeepaliveMiddleware,
+  CACHE_KEEPALIVE_PING_TAG,
+  type AnthropicCacheKeepaliveMiddlewareOptions,
+} from "./cache_keepalive.js";
+
+export {
   createUnsupportedContentMiddleware,
   scrubUnsupportedMultimodalContent,
   multimodalBlockSupported,
