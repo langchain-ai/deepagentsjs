@@ -1,4 +1,7 @@
+import type { ModelRequest } from "langchain";
 import type { StructuredToolInterface } from "@langchain/core/tools";
+
+type DeferredToolNames = readonly string[] | ReadonlySet<string>;
 
 /**
  * Configuration options for the Code Interpreter middleware.
@@ -17,6 +20,24 @@ export interface CodeInterpreterMiddlewareOptions {
    * Omit to disable PTC entirely (default).
    */
   ptc?: (string | StructuredToolInterface)[];
+
+  /**
+   * Original names to hide in the PTC API reference and `Object.keys(tools)`,
+   * in addition to tools marked `extras.defer_loading: true`. This does not
+   * change which tools `ptc` allows code to call.
+   *
+   * Supply names directly or resolve them from the current model request on
+   * every model call with PTC enabled. The resolver may be async.
+   *
+   * When tool search filters out callable tools or replaces them with
+   * provider definitions, put QuickJS before the search middleware and pass
+   * the corresponding names here. Share the catalog resolver if it is dynamic.
+   */
+  deferredTools?:
+    | DeferredToolNames
+    | ((
+        request: ModelRequest,
+      ) => DeferredToolNames | Promise<DeferredToolNames>);
 
   /**
    * Memory limit in bytes.
