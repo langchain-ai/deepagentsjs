@@ -1,5 +1,5 @@
 import type { ReplResult } from "./types.js";
-import { formatReplResult } from "./utils.js";
+import { formatReplResult, truncateText } from "./utils.js";
 
 type EvalImage = { type: "image"; mimeType: string; data: string };
 type EvalContent = EvalImage | { type: "text"; text: string };
@@ -33,9 +33,12 @@ export function formatEvalToolResult(
   const items = Array.isArray(result.value) ? result.value : [result.value];
   const blocks: EvalContent[] = [];
   let hasImage = false;
+  // Captions share one cap, like a returned value; image data is not capped.
+  let captionChars = Math.max(0, Math.floor(maxResultChars ?? Infinity));
   for (const item of items) {
     if (typeof item === "string") {
-      blocks.push({ type: "text", text: item });
+      blocks.push({ type: "text", text: truncateText(item, captionChars) });
+      captionChars = Math.max(0, captionChars - item.length);
     } else {
       const image = inlineImage(item);
       if (!image) return formatReplResult(result, maxResultChars);

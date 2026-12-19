@@ -67,6 +67,21 @@ describe("eval tool image output", () => {
     ).toEqual([langchainImage]);
   });
 
+  it("caps the combined caption text but not the image data", () => {
+    const result = {
+      ok: true,
+      value: ["abcdef", pythonImage, "ghijkl", "mnop"],
+      logs: [],
+      logsDroppedChars: 0,
+    };
+    expect(formatEvalToolResult(result, 10)).toEqual([
+      { type: "text", text: "abcdef" },
+      langchainImage,
+      { type: "text", text: "ghij\n[truncated 2 chars]" },
+      { type: "text", text: "\n[truncated 4 chars]" },
+    ]);
+  });
+
   it.each([
     { name: "a string", value: "ordinary string" },
     { name: "a string-only array", value: ["strings", "only"] },
