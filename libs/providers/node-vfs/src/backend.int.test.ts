@@ -71,10 +71,10 @@ describe.skipIf(isWindows)("VfsBackend Integration", () => {
       const absPaths = (abs.files || []).map((f) => f.path.replace(/\/$/, ""));
       const relPaths = (rel.files || []).map((f) => f.path.replace(/\/$/, ""));
 
-      expect(absPaths).toContain("src/index.js");
-      expect(absPaths).toContain("src/utils.js");
-      expect(relPaths).toContain("src/index.js");
-      expect(relPaths).toContain("src/utils.js");
+      expect(absPaths).toContain("/src/index.js");
+      expect(absPaths).toContain("/src/utils.js");
+      expect(relPaths).toContain("/src/index.js");
+      expect(relPaths).toContain("/src/utils.js");
     });
 
     it("supports literal grep recursively", async () => {
@@ -107,7 +107,7 @@ describe.skipIf(isWindows)("VfsBackend Integration", () => {
 
       expect(result.error).toBeUndefined();
       expect(result.matches).toHaveLength(1);
-      expect(result.matches?.[0].path).toBe("dir/b.py");
+      expect(result.matches?.[0].path).toBe("/dir/b.py");
     });
 
     it("supports glob with recursive patterns and directories", async () => {
@@ -124,15 +124,22 @@ describe.skipIf(isWindows)("VfsBackend Integration", () => {
 
       expect(recursive.error).toBeUndefined();
       expect((recursive.files || []).map((f) => f.path)).toEqual(
-        expect.arrayContaining(["src/index.ts", "src/lib/math.ts"]),
+        expect.arrayContaining([
+          "/project/src/index.ts",
+          "/project/src/lib/math.ts",
+        ]),
       );
 
       expect(topLevel.error).toBeUndefined();
       expect(
-        (topLevel.files || []).some((f) => f.is_dir && f.path === "src"),
+        (topLevel.files || []).some(
+          (f) => f.is_dir && f.path === "/project/src",
+        ),
       ).toBe(true);
       expect(
-        (topLevel.files || []).some((f) => !f.is_dir && f.path === "README.md"),
+        (topLevel.files || []).some(
+          (f) => !f.is_dir && f.path === "/project/README.md",
+        ),
       ).toBe(true);
     });
 

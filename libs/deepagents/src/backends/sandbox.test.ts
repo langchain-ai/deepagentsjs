@@ -753,9 +753,9 @@ describe("BaseSandbox", () => {
       expect(result.error).toBeUndefined();
       // Only .py files should match, readme.md should be filtered out
       expect(result.files!.length).toBe(2);
-      expect(result.files!.some((f) => f.path === "test.py")).toBe(true);
-      expect(result.files!.some((f) => f.path === "main.py")).toBe(true);
-      expect(result.files!.some((f) => f.path === "readme.md")).toBe(false);
+      expect(result.files!.some((f) => f.path === "/test.py")).toBe(true);
+      expect(result.files!.some((f) => f.path === "/main.py")).toBe(true);
+      expect(result.files!.some((f) => f.path === "/readme.md")).toBe(false);
     });
 
     it("should support recursive ** glob patterns", async () => {
@@ -775,10 +775,12 @@ describe("BaseSandbox", () => {
       const result = await sandbox.glob("**/*.ts", "/workspace");
       expect(result.error).toBeUndefined();
       expect(result.files!.length).toBe(2);
-      expect(result.files!.some((f) => f.path === "src/main.ts")).toBe(true);
-      expect(result.files!.some((f) => f.path === "src/utils/helper.ts")).toBe(
-        true,
-      );
+      expect(
+        result.files!.some((f) => f.path === "/workspace/src/main.ts"),
+      ).toBe(true);
+      expect(
+        result.files!.some((f) => f.path === "/workspace/src/utils/helper.ts"),
+      ).toBe(true);
     });
 
     it("should include -L flag to follow symlinks", async () => {

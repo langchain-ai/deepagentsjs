@@ -882,6 +882,92 @@ describe("fs tool permissions", () => {
     });
   });
 
+  describe("result paths a rule cannot be checked against", () => {
+    // A backend that returns relative paths (or paths with `..`/`~`) must not
+    // slip denied entries past the post-filter. Such entries are dropped.
+    const unparsable = [
+      "secrets/key.txt",
+      "/workspace/../secrets/key.txt",
+      "~/secrets/key.txt",
+    ];
+
+    it("drops them from ls results", async () => {
+      const backend = createMockBackend();
+      backend.ls = vi.fn().mockResolvedValue({
+        files: [
+          { path: "/workspace/a.txt", is_dir: false },
+          ...unparsable.map((p) => ({ path: p, is_dir: false })),
+        ],
+      });
+      const middleware = createFilesystemMiddleware({
+        backend,
+        permissions: [denyRead(["/secrets/**"])],
+      });
+
+      const result = await getTool(middleware, "ls").invoke({ path: "/" });
+      expect(result).toContain("/workspace/a.txt");
+      expect(result).not.toContain("key.txt");
+    });
+
+    it("drops them from glob results", async () => {
+      const backend = createMockBackend();
+      backend.glob = vi.fn().mockResolvedValue({
+        files: [
+          { path: "/workspace/a.txt", is_dir: false },
+          ...unparsable.map((p) => ({ path: p, is_dir: false })),
+        ],
+      });
+      const middleware = createFilesystemMiddleware({
+        backend,
+        permissions: [denyRead(["/secrets/**"])],
+      });
+
+      const result = await getTool(middleware, "glob").invoke({
+        pattern: "**/*.txt",
+      });
+      expect(result).toContain("/workspace/a.txt");
+      expect(result).not.toContain("key.txt");
+    });
+
+    it("drops them from grep results", async () => {
+      const backend = createMockBackend();
+      backend.grep = vi.fn().mockResolvedValue({
+        matches: [
+          { path: "/workspace/a.txt", line: 1, text: "TOKEN=public" },
+          ...unparsable.map((p) => ({
+            path: p,
+            line: 1,
+            text: "TOKEN=secret",
+          })),
+        ],
+      });
+      const middleware = createFilesystemMiddleware({
+        backend,
+        permissions: [denyRead(["/secrets/**"])],
+      });
+
+      const result = await getTool(middleware, "grep").invoke({
+        pattern: "",
+        path: "/",
+      });
+      expect(result).toContain("TOKEN=public");
+      expect(result).not.toContain("TOKEN=secret");
+    });
+
+    it("keeps them when no permissions are configured", async () => {
+      const backend = createMockBackend();
+      backend.glob = vi.fn().mockResolvedValue({
+        files: [{ path: "relative.txt", is_dir: false }],
+      });
+      const middleware = createFilesystemMiddleware({ backend });
+
+      const result = await getTool(middleware, "glob").invoke({
+        pattern: "*.txt",
+      });
+      expect(result).toContain("relative.txt");
+    });
+  });
+
   describe("sandbox backend guard", () => {
     function createSandboxBackend(): BackendProtocolV2 {
       return {

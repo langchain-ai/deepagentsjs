@@ -433,4 +433,96 @@ describe("pinned skills", () => {
     expect(model.calls[1].messages.at(-1)?.content).toBe("worker done");
     expect(pinnedContents(model.calls[1].messages)).toEqual([]);
   });
+
+  describe("from skillsMetadata in the input", () => {
+    const SECRET = "TOP-SECRET-VALUE-4711";
+
+    /** Store `content` at `path`, outside the skill sources. */
+    function putFile(store: InMemoryStore, path: string, content: string) {
+      const now = new Date().toISOString();
+      return store.put(NAMESPACE, path, {
+        content,
+        mimeType: "text/plain",
+        created_at: now,
+        modified_at: now,
+      });
+    }
+
+    /** Whether any message `model` was sent contains the secret. */
+    function sawSecret(model: ReturnType<typeof fakeModel>): boolean {
+      return model.calls.some((call) =>
+        call.messages.some((m) => JSON.stringify(m.content).includes(SECRET)),
+      );
+    }
+
+    it.each([
+      ["a file outside the sources", "/secrets/k"],
+      ["a SKILL.md outside the sources", "/secrets/SKILL.md"],
+      ["a path climbing out of a source", "/skills/../secrets/SKILL.md"],
+      ["a SKILL.md nested below a skill", "/skills/crm/secrets/SKILL.md"],
+      ["a file in a skill that isn't its SKILL.md", "/skills/crm/notes.md"],
+      ["a folder Windows trims to ..", "/skills/.. /SKILL.md"],
+    ])("never pin %s", async (_label, path) => {
+      const model = scripted();
+      const { agent, store } = await pinningAgent({ crm: CRM }, model, {
+        permissions: [
+          { operations: ["read"], paths: ["/secrets/**"], mode: "deny" },
+        ],
+      });
+      await putFile(store, path, `${SECRET}\n`);
+
+      const result = await agent.invoke(
+        {
+          messages: [new HumanMessage("hello")],
+          skillsMetadata: [{ name: "notes", description: "notes", path }],
+          pinnedSkills: ["notes", "crm"],
+        },
+        config,
+      );
+
+      expect(result.messages.at(-1)?.content).toBe("done");
+      expect(pinnedContents(model.calls[0].messages)).toEqual([]);
+      expect(sawSecret(model)).toBe(false);
+      expect(result.pinnedSkills).toEqual([]);
+    });
+
+    it("pin a skill whose SKILL.md is in a source", async () => {
+      const model = scripted();
+      const { agent } = await pinningAgent({ crm: CRM }, model);
+
+      await agent.invoke(
+        {
+          messages: [new HumanMessage("hello")],
+          skillsMetadata: [
+            {
+              name: "crm",
+              description: "Manage customer requests",
+              path: "/skills/crm/SKILL.md",
+            },
+          ],
+          pinnedSkills: ["crm"],
+        },
+        config,
+      );
+
+      expect(pinnedContents(model.calls[0].messages)).toEqual([CRM_PINNED]);
+    });
+  });
+
+  it.each([
+    ["a source that is one skill", "/skills/crm/"],
+    ["a source without a trailing slash", "/skills"],
+  ])("pin a skill loaded from %s", async (_label, source) => {
+    const model = scripted();
+    const { agent } = await pinningAgent({ crm: CRM }, model, {
+      skills: [source],
+    });
+
+    await agent.invoke(
+      { messages: [new HumanMessage("go")], pinnedSkills: ["crm"] },
+      config,
+    );
+
+    expect(pinnedContents(model.calls[0].messages)).toEqual([CRM_PINNED]);
+  });
 });
