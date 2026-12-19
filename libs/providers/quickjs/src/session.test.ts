@@ -1035,26 +1035,35 @@ describe("REPL Engine", () => {
       expect(r2.value).toBe("world");
     });
 
-    it("should camelCase snake_case tool names", async () => {
-      const webSearchTool = tool(
-        async (input) => `results for ${input.query}`,
-        {
-          name: "web_search",
-          description: "Search the web",
-          schema: z.object({ query: z.string() }),
-        },
-      );
-
+    it("accepts original tool names without listing the aliases", async () => {
+      const webSearch = tool(async () => "search result", {
+        name: "web_search",
+        description: "Search the web",
+        schema: z.object({}),
+      });
+      const getPage = tool(async () => "page result", {
+        name: "get-page",
+        description: "Fetch a page",
+        schema: z.object({}),
+      });
       session = ReplSession.getOrCreate(uniqueThreadId(), {
-        tools: [webSearchTool],
+        tools: [webSearch, getPage],
       });
 
       const result = await session.eval(
-        'await tools.webSearch({ query: "test" })',
+        `return [await tools.webSearch({}), await tools.web_search({}),
+          await tools["get-page"]({}), "web_search" in tools,
+          Object.getOwnPropertyNames(tools), Object.prototype.toString.call(tools)]`,
         TIMEOUT,
       );
-      expect(result.ok).toBe(true);
-      expect(result.value).toBe("results for test");
+      expect(result.value).toEqual([
+        "search result",
+        "search result",
+        "page result",
+        true,
+        ["webSearch", "getPage"],
+        "[object Object]",
+      ]);
     });
 
     it("should support Promise.all for concurrent tool calls", async () => {
