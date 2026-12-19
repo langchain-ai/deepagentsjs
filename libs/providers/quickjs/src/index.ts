@@ -9,7 +9,7 @@
  * Features:
  * - Complete network and filesystem isolation (WASM boundary)
  * - Persistent REPL state across evaluations
- * - VFS integration via readFile/writeFile
+ * - Inline image results via multimodal tool messages
  * - Programmatic tool calling (PTC) — agent tools available inside the REPL
  * - Serializable sessions (safe across graph interrupts)
  *
