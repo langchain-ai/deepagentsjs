@@ -32,7 +32,7 @@ so you can compare runs across models and track regressions over time.
 
 Evals require the `EVAL_RUNNER` environment variable to select a model runner.
 Available runners are registered in
-[`internal/eval-harness/src/setup.ts`](../internal/eval-harness/src/setup.ts):
+[`internal/eval-harness/src/runners.ts`](../internal/eval-harness/src/runners.ts):
 
 You also need `LANGSMITH_API_KEY` set for result tracking (and the appropriate
 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` for the model you choose).
