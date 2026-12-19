@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { HumanMessage } from "@langchain/core/messages";
+import { toolErrorMiddleware } from "langchain";
 import * as path from "path";
 
 import { createDeepAgent, FilesystemBackend } from "deepagents";
@@ -35,6 +36,23 @@ export const agent = createDeepAgent({
     rootDir: workspaceDir,
     virtualMode: true,
   }),
+  middleware: [
+    toolErrorMiddleware({
+      tools: ["grep"],
+      onError(error) {
+        // Let the model narrow its search without exposing the host path.
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          (error.code === "EACCES" || error.code === "EPERM")
+        ) {
+          return "Permission denied. Try searching a different directory.";
+        }
+        return undefined;
+      },
+    }),
+  ],
 });
 
 async function main() {
