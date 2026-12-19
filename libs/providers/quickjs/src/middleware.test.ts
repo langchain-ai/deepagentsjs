@@ -349,9 +349,11 @@ describe("createCodeInterpreterMiddleware", () => {
     const evalIn = (id: string, code: string) =>
       evalTool.invoke({ code }, config(id));
 
-    expect(
-      await prepare("first", [makeLookup("hidden result", true)]),
-    ).not.toContain("lookupRecord");
+    const hiddenPrompt = await prepare("first", [
+      makeLookup("hidden result", true),
+    ]);
+    expect(hiddenPrompt).not.toContain("lookupRecord");
+    expect(hiddenPrompt).toContain("from tool search");
     expect(await prepare("other", [])).not.toContain("lookupRecord");
     expect(await evalIn("other", "typeof tools")).toContain("undefined");
     expect(
@@ -363,9 +365,11 @@ describe("createCodeInterpreterMiddleware", () => {
       ),
     ).toContain("hidden result|true|0|0");
 
-    expect(await prepare("first", [makeLookup("visible result")])).toContain(
-      "tools.lookupRecord",
-    );
+    const visiblePrompt = await prepare("first", [
+      makeLookup("visible result"),
+    ]);
+    expect(visiblePrompt).toContain("tools.lookupRecord");
+    expect(visiblePrompt).not.toContain("from tool search");
     expect(
       await evalIn("first", `[await saved({}), Object.keys(tools)].join("|")`),
     ).toContain("visible result|lookupRecord");
