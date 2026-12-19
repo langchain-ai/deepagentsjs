@@ -309,9 +309,13 @@ function renderReplSystemPrompt(opts: {
   memoryLimitMb: number;
   hasPtc: boolean;
   hasListedPtc: boolean;
+  hasDeferredPtc: boolean;
 }): string {
+  const toolSearch = opts.hasDeferredPtc
+    ? " You can also call a tool by its exact name from tool search."
+    : "";
   const sideEffects = opts.hasPtc
-    ? ` External side effects from inside the REPL are reachable only via the \`tools.*\` namespace${opts.hasListedPtc ? " documented below" : ""}. You can also call a tool by its exact name from tool search.`
+    ? ` External side effects from inside the REPL are reachable only via the \`tools.*\` namespace${opts.hasListedPtc ? " documented below" : ""}.${toolSearch}`
     : " The REPL is pure computation; do any filesystem or other I/O with your normal tools, outside this tool.";
   const timeoutLine =
     opts.timeout === null ? "" : `Timeout: ${opts.timeout}s per call. `;
@@ -327,6 +331,24 @@ function renderReplSystemPrompt(opts: {
   `;
 }
 
+// Compiling a schema to TypeScript is slow, and the prompt is rebuilt on every
+// model call, so each tool's signature is compiled once.
+const ptcSignatures = new WeakMap<StructuredToolInterface, Promise<string>>();
+
+function ptcSignature(t: StructuredToolInterface): Promise<string> {
+  let signature = ptcSignatures.get(t);
+  if (!signature) {
+    const jsonSchema = t.schema ? safeToJsonSchema(t.schema) : undefined;
+    signature = toolToTypeSignature(
+      toCamelCase(t.name),
+      t.description,
+      jsonSchema,
+    );
+    ptcSignatures.set(t, signature);
+  }
+  return signature;
+}
+
 /**
  * Generate the PTC API Reference section for the system prompt.
  */
@@ -335,16 +357,7 @@ export async function generatePtcPrompt(
 ): Promise<string> {
   if (tools.length === 0) return "";
 
-  const signatures = await Promise.all(
-    tools.map((t) => {
-      const jsonSchema = t.schema ? safeToJsonSchema(t.schema) : undefined;
-      return toolToTypeSignature(
-        toCamelCase(t.name),
-        t.description,
-        jsonSchema,
-      );
-    }),
-  );
+  const signatures = await Promise.all(tools.map(ptcSignature));
 
   return dedent`
 
@@ -617,6 +630,7 @@ export function createCodeInterpreterMiddleware(
           memoryLimitMb: Math.floor(memoryLimitBytes / (1024 * 1024)),
           hasPtc: ptcCatalog.tools.size > 0,
           hasListedPtc: ptcCatalog.listed.size > 0,
+          hasDeferredPtc: ptcCatalog.tools.size > ptcCatalog.listed.size,
         });
 
       const subagentPrompt =
