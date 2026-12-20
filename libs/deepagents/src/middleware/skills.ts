@@ -276,6 +276,15 @@ export interface SkillsMiddlewareOptions<TContext = unknown> {
    */
   sources: readonly string[];
 
+  /** Render the configured skill source paths in the system prompt. */
+  formatSkillsLocations?: (sources: readonly string[]) => string;
+
+  /** Render the loaded skills in the system prompt, keeping their `SKILL.md` paths discoverable. */
+  formatSkillsList?: (
+    skills: readonly SkillMetadata[],
+    sources: readonly string[],
+  ) => string;
+
   /**
    * Tools the model sees only after a skill that lists them in its `SKILL.md`
    * frontmatter, as a space-separated `metadata.include_tools`, is read or
@@ -966,7 +975,7 @@ function formatSkillsLocations(sources: readonly string[]): string {
  * Shows allowed tools for each skill if specified.
  */
 export function formatSkillsList(
-  skills: SkillMetadata[],
+  skills: readonly SkillMetadata[],
   sources: readonly string[],
 ): string {
   if (skills.length === 0) {
@@ -1674,7 +1683,12 @@ function openaiAdditionalTools(
 export function createSkillsMiddleware<TContext = unknown>(
   options: SkillsMiddlewareOptions<TContext>,
 ) {
-  const { backend, sources } = options;
+  const {
+    backend,
+    sources,
+    formatSkillsLocations: renderLocations = formatSkillsLocations,
+    formatSkillsList: renderList = formatSkillsList,
+  } = options;
   const skillToolResolver = toSkillToolResolver(options.tools);
   // Without skill tools no model call is shown one, so the record stays empty.
   const hasSkillTools =
@@ -1728,9 +1742,8 @@ export function createSkillsMiddleware<TContext = unknown>(
       const skillsMetadata: SkillMetadata[] =
         (request.state?.skillsMetadata as SkillMetadata[]) || [];
 
-      // Format skills section
-      const skillsLocations = formatSkillsLocations(sources);
-      const skillsList = formatSkillsList(skillsMetadata, sources);
+      const skillsLocations = renderLocations(sources);
+      const skillsList = renderList(skillsMetadata, sources);
       const resolvedBackend =
         typeof backend === "function"
           ? await resolveBackend(backend, {
@@ -1742,12 +1755,15 @@ export function createSkillsMiddleware<TContext = unknown>(
         ? "You can read or execute scripts using their resolved paths. Only execute scripts whose paths are accessible to the shell; translate host-mapped paths when needed. Read backend-only virtual files with `read_file` instead."
         : "Read scripts with `read_file`; this backend does not support execution.";
 
+      const sections: Record<string, string> = {
+        "{skill_script_usage}": skillScriptUsage,
+        "{skills_locations}": skillsLocations,
+        "{skills_list}": skillsList,
+      };
       const skillsSection = SKILLS_SYSTEM_PROMPT.replace(
-        "{skill_script_usage}",
-        skillScriptUsage,
-      )
-        .replace("{skills_locations}", skillsLocations)
-        .replace("{skills_list}", skillsList);
+        /\{\w+\}/g,
+        (slot) => sections[slot] ?? slot,
+      );
 
       // Combine with existing system message
       const newSystemMessage = request.systemMessage.concat(skillsSection);
