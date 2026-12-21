@@ -900,6 +900,32 @@ async function runBoundToTarget<T extends { error?: string }>(
 }
 
 /**
+ * Run `read` on `path` the way `read_file` reads it under `rules`: after
+ * {@link checkPermission}, on the resolved `target`, through the backend's pin
+ * hook. Returns `null` if the rules deny the read.
+ *
+ * @internal
+ */
+export async function readUnderPermissions<T>(
+  backend: BackendProtocolV2,
+  rules: FilesystemPermission[],
+  path: string,
+  read: (target: string) => Promise<T>,
+): Promise<T | null> {
+  const permission = await checkPermission(backend, rules, "read", path);
+  if (permission.error !== undefined) return null;
+  const result = await runBoundToTarget<{ value: T; error?: undefined }>(
+    backend,
+    rules,
+    permission.target,
+    { create: false, describe: `read on ${permission.path}`, errorPrefix: "" },
+    (real) => decidePathAccess(rules, "read", real) === "deny",
+    async () => ({ value: await read(permission.target) }),
+  );
+  return "value" in result ? result.value : null;
+}
+
+/**
  * Whether `target` is served by a different `CompositeBackend` route than
  * `requested`. Symlink resolution must not move an operation to another
  * backend.
