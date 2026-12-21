@@ -94,7 +94,7 @@ import { adaptBackendProtocol } from "../backends/utils.js";
 import { ConfigurationError } from "../errors.js";
 import type { FilesystemPermission } from "../permissions/types.js";
 import { validatePermissionPaths } from "../permissions/enforce.js";
-import { checkPermission } from "./fs.js";
+import { readUnderPermissions } from "./fs.js";
 import { getModelProvider } from "../utils.js";
 // Security: Maximum size for SKILL.md files to prevent DoS attacks (10MB)
 export const MAX_SKILL_FILE_SIZE = 10 * 1024 * 1024;
@@ -904,26 +904,6 @@ function isSkillPathInSources(
 }
 
 /**
- * Return the path to read `skill`'s `SKILL.md` at, or `null` if `rules`
- * don't let `read_file` read it, with the same check `read_file` makes.
- */
-async function pinnableSkillPath(
-  backend: BackendProtocolV2,
-  rules: readonly FilesystemPermission[],
-  skill: SkillMetadata,
-): Promise<string | null> {
-  if (rules.length === 0) return skill.path;
-  const permission = await checkPermission(
-    backend,
-    [...rules],
-    "read",
-    skill.path,
-  ).catch(() => ({ error: "unresolvable" }));
-  // Consider logging a skipped pin once we have a proper logging solution
-  return permission.error === undefined ? permission.path : null;
-}
-
-/**
  * Return a message pinning each skill `names` refers to, in first-seen order.
  *
  * Skips a name that isn't in `skills`, a skill whose `path` isn't a
@@ -941,24 +921,20 @@ async function buildPinnedSkillMessages(
   const adaptedBackend = adaptBackendProtocol(backend);
   const skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
   // Consider logging a skipped pin once we have a proper logging solution
-  const namedSkills = [...new Set(names)].flatMap((name) => {
+  const skillsToPin = [...new Set(names)].flatMap((name) => {
     const skill = skillsByName.get(name);
     return skill === undefined || !isSkillPathInSources(skill.path, sources)
       ? []
       : [skill];
   });
-  const readPaths = await Promise.all(
-    namedSkills.map((skill) => pinnableSkillPath(adaptedBackend, rules, skill)),
-  );
-  const skillsToPin = namedSkills.flatMap((skill, i) => {
-    const readPath = readPaths[i];
-    return readPath === null ? [] : [{ ...skill, readPath }];
-  });
-  // A backend that throws rather than returning an error is skipped too, so a
-  // failed read never fails the run and leaves the pin pending.
+  // Read as `read_file` would, so a skill the rules deny is skipped. A backend
+  // that throws rather than returning an error is skipped too, so a failed
+  // read never fails the run and leaves the pin pending.
   const contents = await Promise.all(
     skillsToPin.map((skill) =>
-      readFileFromBackend(adaptedBackend, skill.readPath).catch(() => null),
+      readUnderPermissions(adaptedBackend, [...rules], skill.path, (target) =>
+        readFileFromBackend(adaptedBackend, target),
+      ).catch(() => null),
     ),
   );
   return skillsToPin.flatMap((skill, i) => {

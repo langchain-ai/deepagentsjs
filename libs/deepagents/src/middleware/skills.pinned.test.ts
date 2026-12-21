@@ -20,8 +20,12 @@ import { fakeModel } from "@langchain/core/testing";
 import { tool } from "@langchain/core/tools";
 import { Command, InMemoryStore, MemorySaver } from "@langchain/langgraph";
 import { z } from "zod/v4";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 
 import { createDeepAgent } from "../agent.js";
+import { FilesystemBackend } from "../backends/filesystem.js";
 import { StoreBackend } from "../backends/store.js";
 import { createSkillsMiddleware, MAX_SKILL_FILE_SIZE } from "./skills.js";
 import { ConfigurationError } from "../errors.js";
@@ -732,6 +736,46 @@ describe("pinned skills", () => {
 
       expect(pinnedContents(model.calls[0].messages)).toEqual([]);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "skip a skill whose folder is a symlink into a denied directory",
+      async () => {
+        const root = await fs.mkdtemp(
+          path.join(os.tmpdir(), "deepagents-pin-perm-"),
+        );
+        try {
+          await fs.mkdir(path.join(root, "secret"));
+          await fs.mkdir(path.join(root, "skills"));
+          await fs.writeFile(path.join(root, "secret", "SKILL.md"), CRM);
+          await fs.symlink(
+            path.join("..", "secret"),
+            path.join(root, "skills", "crm"),
+          );
+          const model = scripted();
+          const agent = createDeepAgent({
+            model,
+            backend: new FilesystemBackend({
+              rootDir: root,
+              virtualMode: true,
+            }),
+            skills: [SKILLS_SOURCE],
+            checkpointer: new MemorySaver(),
+            permissions: [
+              { operations: ["read"], paths: ["/secret/**"], mode: "deny" },
+            ],
+          });
+
+          await agent.invoke(
+            { messages: [new HumanMessage("go")], pinnedSkills: ["crm"] },
+            config,
+          );
+
+          expect(pinnedContents(model.calls[0].messages)).toEqual([]);
+        } finally {
+          await fs.rm(root, { recursive: true, force: true });
+        }
+      },
+    );
 
     it("reject a skills middleware passed with other rules", async () => {
       const error = await customSkillsAgent(scripted(), DENY_CRM, [
