@@ -47,12 +47,6 @@ export {
 // Middleware utilities
 export { appendToSystemMessage, prependToSystemMessage } from "./utils.js";
 
-// Completion callback middleware for async subagents
-export {
-  createCompletionCallbackMiddleware,
-  type CompletionCallbackOptions,
-} from "./completion_callback.js";
-
 // Summarization middleware
 export {
   // Backend-aware summarization middleware with history offloading
