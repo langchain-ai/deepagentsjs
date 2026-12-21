@@ -914,7 +914,7 @@ export async function readUnderPermissions<T>(
 ): Promise<T | null> {
   const permission = await checkPermission(backend, rules, "read", path);
   if (permission.error !== undefined) return null;
-  const result = await runBoundToTarget(
+  const result = await runBoundToTarget<{ value: T; error?: undefined }>(
     backend,
     rules,
     permission.target,
