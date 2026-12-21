@@ -559,6 +559,44 @@ describe("createSummarizationMiddleware", () => {
   });
 
   describe("argument truncation", () => {
+    it("leaves earlier write_file arguments whole by default", async () => {
+      const middleware = createSummarizationMiddleware({
+        model: fakeModel(),
+        backend: createMockBackend(),
+      });
+
+      const largeContent = "x".repeat(5_000);
+      const messages: BaseMessage[] = [
+        new HumanMessage({ content: "Write a file" }),
+        new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              id: "call_1",
+              name: "write_file",
+              args: { file_path: "/test.txt", content: largeContent },
+            },
+          ],
+        }),
+        new ToolMessage({ content: "Wrote /test.txt", tool_call_id: "call_1" }),
+        ...Array.from({ length: 30 }, (_, i) =>
+          i % 2 === 0
+            ? new HumanMessage({ content: `message ${i}` })
+            : new AIMessage({ content: `reply ${i}` }),
+        ),
+      ];
+
+      const { capturedRequest } = await callWrapModelCall(middleware, {
+        messages,
+      });
+
+      const write = capturedRequest!.messages.find(
+        (message) =>
+          AIMessage.isInstance(message) && message.tool_calls?.length,
+      ) as AIMessage;
+      expect(write.tool_calls![0].args.content).toBe(largeContent);
+    });
+
     it("should count tokens once when nothing is truncated or summarized", async () => {
       const middleware = createSummarizationMiddleware({
         model: "gpt-4o-mini",

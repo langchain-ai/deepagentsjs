@@ -181,18 +181,12 @@ const DEFAULT_MESSAGES_TO_KEEP = 20;
 // Fallback defaults when model has no profile (matches Python's fallback)
 const FALLBACK_TRIGGER: ContextSize = { type: "tokens", value: 170_000 };
 const FALLBACK_KEEP: ContextSize = { type: "messages", value: 6 };
-const FALLBACK_TRUNCATE_ARGS: TruncateArgsSettings = {
-  trigger: { type: "messages", value: 20 },
-  keep: { type: "messages", value: 20 },
-};
+const FALLBACK_TRUNCATE_ARGS: TruncateArgsSettings = {};
 
 // Profile-based defaults (when model has max_input_tokens in profile)
 const PROFILE_TRIGGER: ContextSize = { type: "fraction", value: 0.85 };
 const PROFILE_KEEP: ContextSize = { type: "fraction", value: 0.1 };
-const PROFILE_TRUNCATE_ARGS: TruncateArgsSettings = {
-  trigger: { type: "fraction", value: 0.85 },
-  keep: { type: "fraction", value: 0.1 },
-};
+const PROFILE_TRUNCATE_ARGS: TruncateArgsSettings = {};
 
 /**
  * Compute summarization defaults based on model profile.
