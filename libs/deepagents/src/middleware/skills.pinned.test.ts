@@ -23,7 +23,9 @@ import { z } from "zod/v4";
 
 import { createDeepAgent } from "../agent.js";
 import { StoreBackend } from "../backends/store.js";
-import { MAX_SKILL_FILE_SIZE } from "./skills.js";
+import { createSkillsMiddleware, MAX_SKILL_FILE_SIZE } from "./skills.js";
+import { ConfigurationError } from "../errors.js";
+import type { FilesystemPermission } from "../permissions/types.js";
 
 const NAMESPACE = ["filesystem"];
 const SKILLS_SOURCE = "/skills/";
@@ -524,5 +526,234 @@ describe("pinned skills", () => {
     );
 
     expect(pinnedContents(model.calls[0].messages)).toEqual([CRM_PINNED]);
+  });
+
+  describe("under read permission rules", () => {
+    const DENY_CRM: FilesystemPermission[] = [
+      { operations: ["read"], paths: ["/skills/crm/**"], mode: "deny" },
+    ];
+
+    it("skip a loaded skill whose SKILL.md is denied", async () => {
+      const model = scripted();
+      const { agent } = await pinningAgent(
+        { crm: CRM, "house-style": HOUSE_STYLE },
+        model,
+        { permissions: DENY_CRM },
+      );
+
+      const result = await agent.invoke(
+        {
+          messages: [new HumanMessage("go")],
+          pinnedSkills: ["crm", "house-style"],
+        },
+        config,
+      );
+
+      expect(pinnedContents(model.calls[0].messages)).toEqual([
+        HOUSE_STYLE_PINNED,
+      ]);
+      expect(result.pinnedSkills).toEqual([]);
+    });
+
+    it("skip a denied SKILL.md named by skillsMetadata in the input", async () => {
+      const model = scripted();
+      const { agent } = await pinningAgent({ crm: CRM }, model, {
+        permissions: DENY_CRM,
+      });
+
+      await agent.invoke(
+        {
+          messages: [new HumanMessage("go")],
+          skillsMetadata: [
+            {
+              name: "notes",
+              description: "notes",
+              path: "/skills/crm/SKILL.md",
+            },
+          ],
+          pinnedSkills: ["notes"],
+        },
+        config,
+      );
+
+      expect(pinnedContents(model.calls[0].messages)).toEqual([]);
+      expect(
+        model.calls[0].messages.some((m) =>
+          JSON.stringify(m.content).includes("File the request in the CRM."),
+        ),
+      ).toBe(false);
+    });
+
+    it("pin a skill the rules allow", async () => {
+      const model = scripted();
+      const { agent } = await pinningAgent({ crm: CRM }, model, {
+        permissions: [
+          { operations: ["read"], paths: ["/secrets/**"], mode: "deny" },
+        ],
+      });
+
+      await agent.invoke(
+        { messages: [new HumanMessage("go")], pinnedSkills: ["crm"] },
+        config,
+      );
+
+      expect(pinnedContents(model.calls[0].messages)).toEqual([CRM_PINNED]);
+    });
+
+    /** Build a deep agent whose skills middleware is passed in `middleware`. */
+    async function customSkillsAgent(
+      model: ReturnType<typeof fakeModel>,
+      permissions: FilesystemPermission[],
+      middlewarePermissions?: FilesystemPermission[],
+    ) {
+      const store = new InMemoryStore();
+      await putSkill(store, "crm", CRM);
+      const backend = new StoreBackend({ store, namespace: NAMESPACE });
+      return createDeepAgent({
+        model,
+        backend,
+        store,
+        checkpointer: new MemorySaver(),
+        permissions,
+        middleware: [
+          createSkillsMiddleware({
+            backend,
+            sources: [SKILLS_SOURCE],
+            permissions: middlewarePermissions,
+          }),
+        ],
+      });
+    }
+
+    it.each<[string, FilesystemPermission[] | undefined]>([
+      ["no rules of its own", undefined],
+      ["the same rules", DENY_CRM],
+    ])(
+      "apply the agent's rules to a skills middleware passed with %s",
+      async (_label, middlewarePermissions) => {
+        const model = scripted();
+        const agent = await customSkillsAgent(
+          model,
+          DENY_CRM,
+          middlewarePermissions,
+        );
+
+        await agent.invoke(
+          { messages: [new HumanMessage("go")], pinnedSkills: ["crm"] },
+          config,
+        );
+
+        expect(pinnedContents(model.calls[0].messages)).toEqual([]);
+      },
+    );
+
+    it("apply the agent's rules to the general-purpose subagent's custom skills middleware", async () => {
+      const pinSkill = tool(
+        async ({ skill }, runtime) =>
+          new Command({
+            update: {
+              pinnedSkills: [skill],
+              messages: [
+                new ToolMessage({
+                  content: `pinning ${skill}`,
+                  tool_call_id: runtime.toolCall!.id!,
+                }),
+              ],
+            },
+          }),
+        {
+          name: "pin_skill",
+          description: "Pin a skill.",
+          schema: z.object({ skill: z.string() }),
+        },
+      );
+      const model = scripted(
+        new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              name: "task",
+              id: "t1",
+              args: {
+                description: "pin crm",
+                subagent_type: "general-purpose",
+              },
+            },
+          ],
+        }),
+        new AIMessage({
+          content: "",
+          tool_calls: [{ name: "pin_skill", id: "p1", args: { skill: "crm" } }],
+        }),
+      );
+      const store = new InMemoryStore();
+      await putSkill(store, "crm", CRM);
+      const backend = new StoreBackend({ store, namespace: NAMESPACE });
+      const agent = createDeepAgent({
+        model,
+        backend,
+        store,
+        checkpointer: new MemorySaver(),
+        skills: [SKILLS_SOURCE],
+        permissions: DENY_CRM,
+        tools: [pinSkill],
+        middleware: [
+          createSkillsMiddleware({ backend, sources: [SKILLS_SOURCE] }),
+        ],
+      });
+
+      await agent.invoke({ messages: [new HumanMessage("go")] }, config);
+
+      expect(model.calls.length).toBeGreaterThan(2);
+      expect(
+        model.calls.flatMap((call) => pinnedContents(call.messages)),
+      ).toEqual([]);
+    });
+
+    it("accept the agent's rules written in another key order or with the default mode", async () => {
+      const model = scripted();
+      const agent = await customSkillsAgent(
+        model,
+        [{ operations: ["read"], paths: ["/skills/crm/**"], mode: "deny" }],
+        [{ mode: "deny", paths: ["/skills/crm/**"], operations: ["read"] }],
+      );
+      await expect(
+        customSkillsAgent(
+          scripted(),
+          [{ operations: ["read"], paths: ["/x/**"] }],
+          [{ operations: ["read"], paths: ["/x/**"], mode: "allow" }],
+        ),
+      ).resolves.toBeDefined();
+
+      await agent.invoke(
+        { messages: [new HumanMessage("go")], pinnedSkills: ["crm"] },
+        config,
+      );
+
+      expect(pinnedContents(model.calls[0].messages)).toEqual([]);
+    });
+
+    it("reject a skills middleware passed with other rules", async () => {
+      const error = await customSkillsAgent(scripted(), DENY_CRM, [
+        { operations: ["read"], paths: ["/secrets/**"], mode: "deny" },
+      ]).catch((e: unknown) => e);
+
+      expect(ConfigurationError.isInstance(error)).toBe(true);
+      expect((error as ConfigurationError).code).toBe(
+        "SKILLS_PERMISSIONS_CONFLICT",
+      );
+    });
+
+    it("keep a skills middleware's own rules when the agent has none", async () => {
+      const model = scripted();
+      const agent = await customSkillsAgent(model, [], DENY_CRM);
+
+      await agent.invoke(
+        { messages: [new HumanMessage("go")], pinnedSkills: ["crm"] },
+        config,
+      );
+
+      expect(pinnedContents(model.calls[0].messages)).toEqual([]);
+    });
   });
 });

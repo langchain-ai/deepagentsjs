@@ -92,6 +92,9 @@ import type { BaseStore } from "@langchain/langgraph-checkpoint";
 import { filesValue } from "../values.js";
 import { adaptBackendProtocol } from "../backends/utils.js";
 import { ConfigurationError } from "../errors.js";
+import type { FilesystemPermission } from "../permissions/types.js";
+import { validatePermissionPaths } from "../permissions/enforce.js";
+import { checkPermission } from "./fs.js";
 import { getModelProvider } from "../utils.js";
 // Security: Maximum size for SKILL.md files to prevent DoS attacks (10MB)
 export const MAX_SKILL_FILE_SIZE = 10 * 1024 * 1024;
@@ -288,6 +291,40 @@ export interface SkillsMiddlewareOptions<TContext = unknown> {
    * gated.
    */
   tools?: readonly ClientTool[] | SkillToolResolver<TContext>;
+
+  /**
+   * Filesystem permission rules to apply when pinning a skill.
+   *
+   * A skill named in `pinnedSkills` is pinned only if these rules let
+   * `read_file` read its `SKILL.md`. Pass the same rules as the agent's
+   * filesystem middleware; `createDeepAgent` does this for you, including
+   * for a skills middleware passed in `middleware` without its own rules.
+   * It can't for a copy of one made with object spread, so pass the rules
+   * here when wrapping the middleware.
+   */
+  permissions?: readonly FilesystemPermission[];
+}
+
+/**
+ * Key of the hook {@link createSkillsMiddleware} sets on its middleware, which
+ * `createDeepAgent` uses to give a skills middleware passed in `middleware`
+ * the agent's permission rules.
+ *
+ * @internal
+ */
+export const SKILLS_PERMISSIONS = Symbol.for("deepagents.skills.permissions");
+
+/**
+ * The hook under {@link SKILLS_PERMISSIONS}: the middleware's own rules, and
+ * a way to build the same middleware with other rules.
+ *
+ * @internal
+ */
+export interface SkillsPermissionsHook {
+  permissions: readonly FilesystemPermission[];
+  withPermissions: (
+    permissions: readonly FilesystemPermission[],
+  ) => _AgentMiddleware;
 }
 
 /**
@@ -867,32 +904,61 @@ function isSkillPathInSources(
 }
 
 /**
+ * Return the path to read `skill`'s `SKILL.md` at, or `null` if `rules`
+ * don't let `read_file` read it, with the same check `read_file` makes.
+ */
+async function pinnableSkillPath(
+  backend: BackendProtocolV2,
+  rules: readonly FilesystemPermission[],
+  skill: SkillMetadata,
+): Promise<string | null> {
+  if (rules.length === 0) return skill.path;
+  const permission = await checkPermission(
+    backend,
+    [...rules],
+    "read",
+    skill.path,
+  ).catch(() => ({ error: "unresolvable" }));
+  // Consider logging a skipped pin once we have a proper logging solution
+  return permission.error === undefined ? permission.path : null;
+}
+
+/**
  * Return a message pinning each skill `names` refers to, in first-seen order.
  *
  * Skips a name that isn't in `skills`, a skill whose `path` isn't a
- * `SKILL.md` in one of `sources`, and a skill whose `SKILL.md` is missing,
- * unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
+ * `SKILL.md` in one of `sources`, a skill whose `SKILL.md` the permission
+ * `rules` don't let `read_file` read, and a skill whose `SKILL.md` is
+ * missing, unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
  */
 async function buildPinnedSkillMessages(
   backend: AnyBackendProtocol,
   names: readonly string[],
   skills: readonly SkillMetadata[],
   sources: readonly string[],
+  rules: readonly FilesystemPermission[],
 ): Promise<HumanMessage[]> {
   const adaptedBackend = adaptBackendProtocol(backend);
   const skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
   // Consider logging a skipped pin once we have a proper logging solution
-  const skillsToPin = [...new Set(names)].flatMap((name) => {
+  const namedSkills = [...new Set(names)].flatMap((name) => {
     const skill = skillsByName.get(name);
     return skill === undefined || !isSkillPathInSources(skill.path, sources)
       ? []
       : [skill];
   });
+  const readPaths = await Promise.all(
+    namedSkills.map((skill) => pinnableSkillPath(adaptedBackend, rules, skill)),
+  );
+  const skillsToPin = namedSkills.flatMap((skill, i) => {
+    const readPath = readPaths[i];
+    return readPath === null ? [] : [{ ...skill, readPath }];
+  });
   // A backend that throws rather than returning an error is skipped too, so a
   // failed read never fails the run and leaves the pin pending.
   const contents = await Promise.all(
     skillsToPin.map((skill) =>
-      readFileFromBackend(adaptedBackend, skill.path).catch(() => null),
+      readFileFromBackend(adaptedBackend, skill.readPath).catch(() => null),
     ),
   );
   return skillsToPin.flatMap((skill, i) => {
@@ -1675,13 +1741,15 @@ export function createSkillsMiddleware<TContext = unknown>(
   options: SkillsMiddlewareOptions<TContext>,
 ) {
   const { backend, sources } = options;
+  const permissions = [...(options.permissions ?? [])];
+  validatePermissionPaths(permissions);
   const skillToolResolver = toSkillToolResolver(options.tools);
   // Without skill tools no model call is shown one, so the record stays empty.
   const hasSkillTools =
     typeof options.tools === "function" ||
     (Array.isArray(options.tools) && options.tools.length > 0);
 
-  return createMiddleware({
+  const middleware = createMiddleware({
     name: "SkillsMiddleware",
     tracePolicy: { processInputs: omitPayload },
     stateSchema: SkillsStateSchema,
@@ -1714,6 +1782,7 @@ export function createSkillsMiddleware<TContext = unknown>(
         pinnedNames,
         skillsMetadata,
         sources,
+        permissions,
       );
       return {
         ...(needsLoad && { skillsMetadata }),
@@ -1810,6 +1879,13 @@ export function createSkillsMiddleware<TContext = unknown>(
       return handler({ ...request, tool });
     },
   });
+  const hook: SkillsPermissionsHook = {
+    permissions,
+    withPermissions: (rules) =>
+      createSkillsMiddleware({ ...options, permissions: rules }),
+  };
+  Object.defineProperty(middleware, SKILLS_PERMISSIONS, { value: hook });
+  return middleware;
 }
 
 /**
@@ -1820,3 +1896,45 @@ export function createSkillsMiddleware<TContext = unknown>(
  * the caller having to mount the middleware by hand.
  */
 export type SkillsMiddleware = ReturnType<typeof createSkillsMiddleware>;
+
+/** Whether two lists of permission rules are the same rules, in the same order. */
+function samePermissions(
+  a: readonly FilesystemPermission[],
+  b: readonly FilesystemPermission[],
+): boolean {
+  const key = (rules: readonly FilesystemPermission[]) =>
+    JSON.stringify(
+      rules.map((rule) => [rule.operations, rule.paths, rule.mode ?? "allow"]),
+    );
+  return key(a) === key(b);
+}
+
+/**
+ * Return `middleware` pinning skills under the agent's permission `rules`.
+ *
+ * A skills middleware built without rules is rebuilt with them. One built
+ * with the same rules, or any middleware {@link createSkillsMiddleware} didn't
+ * build, is returned as is: that includes a copy made by spreading one, which
+ * keeps only the rules it was built with.
+ *
+ * @throws {ConfigurationError} If `middleware` has rules that differ from
+ *   `rules` (`SKILLS_PERMISSIONS_CONFLICT`).
+ * @internal
+ */
+export function withSkillsPermissions(
+  middleware: _AgentMiddleware,
+  rules: readonly FilesystemPermission[],
+): _AgentMiddleware {
+  const hook = (middleware as { [SKILLS_PERMISSIONS]?: SkillsPermissionsHook })[
+    SKILLS_PERMISSIONS
+  ];
+  if (hook === undefined || rules.length === 0) return middleware;
+  if (hook.permissions.length === 0) return hook.withPermissions(rules);
+  if (!samePermissions(hook.permissions, rules)) {
+    throw new ConfigurationError(
+      "SkillsMiddleware permissions conflict with the agent permissions; use the same rules or omit middleware permissions.",
+      "SKILLS_PERMISSIONS_CONFLICT",
+    );
+  }
+  return middleware;
+}

@@ -30,6 +30,8 @@ import {
 } from "./middleware/index.js";
 import { StateBackend } from "./backends/state.js";
 import { ConfigurationError } from "./errors.js";
+import { withSkillsPermissions } from "./middleware/skills.js";
+import type { FilesystemPermission } from "./permissions/types.js";
 import type { SystemPromptConfig } from "./compat.js";
 import { InteropZodObject } from "@langchain/core/utils/types";
 import { createCacheBreakpointMiddleware } from "./middleware/cache.js";
@@ -331,17 +333,22 @@ export function createDeepAgent<
    * is picked here rather than left to replace the default by name, because
    * without `sources` there is no default to replace and it would run with
    * the novel middleware instead.
+   *
+   * Either way it pins skills under the stack's permission `rules`: a custom
+   * one without rules of its own is given them, and one with different rules
+   * is a configuration error.
    */
   const resolveSkillsMiddleware = (
     sources: readonly string[] | undefined,
     custom: readonly AgentMiddleware[],
+    rules: readonly FilesystemPermission[],
   ): AgentMiddleware[] => {
     const passed = custom.findLast(
       (entry) => entry.name === "SkillsMiddleware",
     );
-    if (passed !== undefined) return [passed];
+    if (passed !== undefined) return [withSkillsPermissions(passed, rules)];
     return sources != null && sources.length > 0
-      ? [createSkillsMiddleware({ backend, sources })]
+      ? [createSkillsMiddleware({ backend, sources, permissions: rules })]
       : [];
   };
 
@@ -362,16 +369,20 @@ export function createDeepAgent<
     // The general-purpose subagent and forks take the main agent's skills. A
     // fork may bring its own skills middleware instead, but its own `skills`
     // are rejected by the subagent middleware.
+    const subagentPermissions = input.permissions ?? permissions;
     const subagentSkillsMiddleware = generalPurpose
-      ? resolveSkillsMiddleware(skills, customMiddleware)
+      ? resolveSkillsMiddleware(skills, customMiddleware, subagentPermissions)
       : resolveSkillsMiddleware(
           forked ? skills : input.skills,
           inputMiddleware,
+          subagentPermissions,
         );
 
     let subagentMiddleware = mergeMiddlewareStack(
       subagentDefaultMiddleware,
-      inputMiddleware,
+      inputMiddleware.map((entry) =>
+        withSkillsPermissions(entry, subagentPermissions),
+      ),
       [
         // Resolve profile middleware per stack so factories create fresh instances.
         ...resolveMiddleware(subagentProfile.extraMiddleware),
@@ -472,14 +483,20 @@ export function createDeepAgent<
     );
     generalPurposeSpec.middleware = mergeMiddlewareStack(
       generalPurposeSpec.middleware ?? [],
-      customMiddleware,
+      customMiddleware.map((entry) =>
+        withSkillsPermissions(entry, permissions),
+      ),
       [],
       { appendNew: false },
     );
     inlineSubagents.unshift(generalPurposeSpec);
   }
 
-  const skillsMiddleware = resolveSkillsMiddleware(skills, customMiddleware);
+  const skillsMiddleware = resolveSkillsMiddleware(
+    skills,
+    customMiddleware,
+    permissions,
+  );
 
   // Built-in middleware array - core middleware with known types.
   // This tuple is typed without conditional spreads to preserve tuple inference.
@@ -547,9 +564,11 @@ export function createDeepAgent<
     modelRefusalMiddleware(),
   ];
 
+  // A custom skills middleware replaces the tail's by name, so it gets the
+  // agent's permission rules here too.
   let middleware: AgentMiddleware[] = mergeMiddlewareStack(
     coreMiddleware,
-    customMiddleware,
+    customMiddleware.map((entry) => withSkillsPermissions(entry, permissions)),
     tailMiddleware,
   );
 
