@@ -90,9 +90,6 @@ export {
   GENERAL_PURPOSE_SUBAGENT,
   DEFAULT_GENERAL_PURPOSE_DESCRIPTION,
   DEFAULT_SUBAGENT_PROMPT,
-  // Completion callback middleware for async subagents
-  createCompletionCallbackMiddleware,
-  type CompletionCallbackOptions,
   // Other middleware types
   type FilesystemMiddlewareOptions,
   type FsToolName,
