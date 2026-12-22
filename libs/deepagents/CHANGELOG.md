@@ -1,5 +1,25 @@
 # deepagents
 
+## 1.18.0
+
+### Minor Changes
+
+- [#1175](https://github.com/langchain-ai/deepagentsjs/pull/1175) [`ec707e1`](https://github.com/langchain-ai/deepagentsjs/commit/ec707e1370c07f74e0263d9e0c01b79db5556c9f) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - Remove the deprecated `createCompletionCallbackMiddleware` and `CompletionCallbackOptions`. `createDeepAgent` already tells the launching agent when an async subagent task finishes, fails or waits for the user, so remove the middleware from your subagent's stack. The removed middleware posted the subagent's raw output to the parent's thread as a user message. The built-in notification labels it as subagent output and escapes it.
+  
+  `start_async_task` no longer adds `callbackThreadId` to a subagent's input. Only this middleware read it.
+
+### Patch Changes
+
+- [#1176](https://github.com/langchain-ai/deepagentsjs/pull/1176) [`4d2113e`](https://github.com/langchain-ai/deepagentsjs/commit/4d2113ec2e7d573199580b8bdfabe84da70ed140) Thanks [@byhow](https://github.com/byhow)! - Summarization no longer shortens `write_file` and `edit_file` arguments in earlier messages by default. Shortening still runs when `truncateArgsSettings` sets a `trigger`.
+
+- [#1161](https://github.com/langchain-ai/deepagentsjs/pull/1161) [`1ce95e9`](https://github.com/langchain-ai/deepagentsjs/commit/1ce95e9d303e09df0b653f995a86bec36d09858d) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - Apply `read` permission rules to every `ls`, `glob` and `grep` result: when permission rules are configured, results whose path is not absolute are dropped instead of returned unchecked. `BaseSandbox.glob` (Daytona, Modal, Deno, LangSmith sandboxes) now returns absolute paths instead of paths relative to the search directory. `LocalShellBackend` returns `glob` paths from the root instead of the search directory in virtual mode, and absolute `ls` and `glob` paths in non-virtual mode.
+
+- [#1174](https://github.com/langchain-ai/deepagentsjs/pull/1174) [`67d3c5f`](https://github.com/langchain-ai/deepagentsjs/commit/67d3c5f607a8b648f8841205eadd48655b90c92f) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - Apply the agent's filesystem read permission rules to pinned skills: a skill is pinned only if `read_file` could read its `SKILL.md`. `createSkillsMiddleware` takes a `permissions` option, and a skills middleware passed in `middleware` without rules of its own gets the agent's.
+
+- [#1163](https://github.com/langchain-ai/deepagentsjs/pull/1163) [`46e4f33`](https://github.com/langchain-ai/deepagentsjs/commit/46e4f33f7257e11549ded515ccef8d00410ac3c2) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - Only pin a skill whose `SKILL.md` is in one of the skills middleware's sources, so a `skillsMetadata` entry sent in a run's input can't pin a file outside them.
+
+- [#1085](https://github.com/langchain-ai/deepagentsjs/pull/1085) [`f77c1ff`](https://github.com/langchain-ai/deepagentsjs/commit/f77c1fff1185bd40f82f6633fe0c40c82960e500) Thanks [@mdrxy](https://github.com/mdrxy)! - Resolve supporting-file paths relative to `SKILL.md` and only recommend script execution for execute-capable backends.
+
 ## 1.17.3
 
 ### Patch Changes
