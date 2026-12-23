@@ -26,7 +26,8 @@ describe("subagent execution reporting instructions", () => {
   it("tells the default subagent not to claim unverified execution", () => {
     expect(DEFAULT_SUBAGENT_PROMPT).toContain(
       "Never claim that you ran a command, program, test, or other operation " +
-        "unless an available execution tool actually ran and returned its result.",
+        "unless an available execution tool actually ran and " +
+        "returned its result.",
     );
     expect(DEFAULT_SUBAGENT_PROMPT).toContain(
       "Label output derived by reading code or calculating manually " +
