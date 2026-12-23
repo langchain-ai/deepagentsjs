@@ -43,14 +43,16 @@ export const SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY =
  * Provides a minimal base prompt that can be extended by specific subagent configurations.
  */
 export const DEFAULT_SUBAGENT_PROMPT =
-  "In order to complete the objective that the user asks of you, you have " +
-  "access to a number of standard tools.\n\n" +
+  "In order to complete the objective that the user asks of you, " +
+  "you have access to a number of standard tools.\n\n" +
   "Report execution evidence accurately. " +
-  "Never claim that you ran a command, program, test, or other operation " +
-  "unless an available execution tool actually ran and returned its result. " +
-  "If no execution tool is available, or execution fails, say so explicitly. " +
-  "Label output derived by reading code or calculating manually as inferred " +
-  "or predicted, never as actual output.";
+  "Never claim that you ran a command, program, test, " +
+  "or other operation unless an available execution tool " +
+  "actually ran and returned its result. " +
+  "If no execution tool is available, or execution fails, " +
+  "say so explicitly. " +
+  "Label output derived by reading code or calculating " +
+  "manually as inferred or predicted, never as actual output.";
 
 const TASK_EXECUTION_REPORTING_NOTE = [
   "Execution evidence requirements:",
