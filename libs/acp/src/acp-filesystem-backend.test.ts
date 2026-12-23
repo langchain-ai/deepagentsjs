@@ -212,6 +212,56 @@ describe("ACPFilesystemBackend", () => {
       await backend.read("/local.txt");
       expect(mockConn.readTextFile.mock.calls[1][0].sessionId).toBe("sess_2");
     });
+
+    it("should isolate concurrent sessions with runWithSession", async () => {
+      const backend = new ACPFilesystemBackend({
+        conn: mockConn,
+        rootDir: tmpDir,
+      });
+
+      let releaseA!: () => void;
+      const gateA = new Promise<void>((resolve) => {
+        releaseA = resolve;
+      });
+
+      await Promise.all([
+        backend.runWithSession("sess_A", async () => {
+          await gateA;
+          await backend.read("/local.txt");
+          await backend.write("/a.txt", "from A");
+        }),
+        backend.runWithSession("sess_B", async () => {
+          await backend.read("/local.txt");
+          await backend.write("/b.txt", "from B");
+          releaseA();
+        }),
+      ]);
+
+      expect(mockConn.readTextFile.mock.calls[0][0].sessionId).toBe("sess_B");
+      expect(mockConn.readTextFile.mock.calls[1][0].sessionId).toBe("sess_A");
+      expect(mockConn.writeTextFile.mock.calls[0][0].sessionId).toBe("sess_B");
+      expect(mockConn.writeTextFile.mock.calls[1][0].sessionId).toBe("sess_A");
+    });
+
+    it("should prefer runWithSession over setSessionId and restore afterwards", async () => {
+      const backend = new ACPFilesystemBackend({
+        conn: mockConn,
+        rootDir: tmpDir,
+      });
+      backend.setSessionId("sess_default");
+
+      await backend.runWithSession("sess_scoped", async () => {
+        await backend.read("/local.txt");
+      });
+      await backend.read("/local.txt");
+
+      expect(mockConn.readTextFile.mock.calls[0][0].sessionId).toBe(
+        "sess_scoped",
+      );
+      expect(mockConn.readTextFile.mock.calls[1][0].sessionId).toBe(
+        "sess_default",
+      );
+    });
   });
 
   describe("inherited operations", () => {
