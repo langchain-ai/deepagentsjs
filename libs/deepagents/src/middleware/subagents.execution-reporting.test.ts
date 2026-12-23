@@ -25,24 +25,33 @@ function getTaskToolDescription(taskDescription?: string): string {
 describe("subagent execution reporting instructions", () => {
   it("tells the default subagent not to claim unverified execution", () => {
     expect(DEFAULT_SUBAGENT_PROMPT).toContain(
-      "Never claim that you ran a command, program, test, or other operation unless an available execution tool actually ran and returned its result.",
+      "Never claim that you ran a command, program, test, or other operation " +
+        "unless an available execution tool actually ran and returned its result.",
     );
     expect(DEFAULT_SUBAGENT_PROMPT).toContain(
-      "Label output derived by reading code or calculating manually as inferred or predicted",
+      "Label output derived by reading code or calculating manually " +
+        "as inferred or predicted",
     );
   });
 
-  it("tells the parent to preserve execution limits from subagent reports", () => {
+  it("preserves execution limits from subagent reports", () => {
     const description = getTaskToolDescription();
-    expect(description).toContain("A subagent report is not proof that an operation ran.");
     expect(description).toContain(
-      "Preserve any stated limitation, failed execution, missing result, or uncertainty",
+      "A subagent report is not proof that an operation ran.",
+    );
+    expect(description).toContain(
+      "Preserve any stated limitation, failed execution, missing result, " +
+        "or uncertainty",
     );
   });
 
-  it("keeps the execution requirements when a custom task description is supplied", () => {
-    const description = getTaskToolDescription("Custom task instructions: {available_agents}");
+  it("keeps execution requirements with a custom task description", () => {
+    const description = getTaskToolDescription(
+      "Custom task instructions: {available_agents}",
+    );
     expect(description).toContain("Custom task instructions:");
-    expect(description).toContain("A subagent report is not proof that an operation ran.");
+    expect(description).toContain(
+      "A subagent report is not proof that an operation ran.",
+    );
   });
 });
