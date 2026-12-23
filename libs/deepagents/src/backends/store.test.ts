@@ -318,6 +318,38 @@ describe("StoreBackend", () => {
     expect((await backend.read("/keep.txt")).error).toBeUndefined();
   });
 
+  it("should return an error from write when the store put fails", async () => {
+    const { runtime, store } = makeConfig();
+    vi.spyOn(store, "put").mockRejectedValue(new Error("store unavailable"));
+    const backend = new StoreBackend(runtime);
+
+    const result = await backend.write("/notes.txt", "hello");
+
+    expect(result.error).toContain("store unavailable");
+    expect(result.path).toBeUndefined();
+  });
+
+  it("should return an error from write when the store get fails", async () => {
+    const { runtime, store } = makeConfig();
+    vi.spyOn(store, "get").mockRejectedValue(new Error("store unavailable"));
+    const backend = new StoreBackend(runtime);
+
+    const result = await backend.write("/notes.txt", "hello");
+
+    expect(result.error).toContain("store unavailable");
+  });
+
+  it("should return an error from edit when the store get fails", async () => {
+    const { runtime, store } = makeConfig();
+    const backend = new StoreBackend(runtime);
+    await backend.write("/notes.txt", "hello");
+    vi.spyOn(store, "get").mockRejectedValue(new Error("store unavailable"));
+
+    const result = await backend.edit("/notes.txt", "hello", "bye");
+
+    expect(result.error).toContain("store unavailable");
+  });
+
   it("should delete files by exact store key", async () => {
     const { runtime } = makeConfig();
     const backend = new StoreBackend(runtime);
