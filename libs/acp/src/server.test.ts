@@ -636,6 +636,11 @@ describe("Slash Commands", () => {
         params: Record<string, unknown>,
         conn: unknown,
       ) => Promise<{ stopReason: string }>;
+      requestToolPermission: (
+        session: SessionState,
+        conn: unknown,
+        toolCall: ToolCallInfo,
+      ) => Promise<"allow" | "reject" | "cancelled">;
       sessions: Map<string, SessionState>;
     };
 
