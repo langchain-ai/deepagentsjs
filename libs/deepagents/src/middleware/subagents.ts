@@ -42,27 +42,34 @@ export const SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY =
  * Default system prompt for subagents.
  * Provides a minimal base prompt that can be extended by specific subagent configurations.
  */
-export const DEFAULT_SUBAGENT_PROMPT =
-  "In order to complete the objective that the user asks of you, " +
-  "you have access to a number of standard tools.\n\n" +
-  "Report execution evidence accurately. " +
-  "Never claim that you ran a command, program, test, " +
-  "or other operation unless an available execution tool " +
-  "actually ran and returned its result. " +
-  "If no execution tool is available, or execution fails, " +
-  "say so explicitly. " +
-  "Label output derived by reading code or calculating " +
-  "manually as inferred or predicted, never as actual output.";
+export const DEFAULT_SUBAGENT_PROMPT = [
+  "In order to complete the objective that the user asks of you, ",
+  "you have access to a number of standard tools.\n\n",
+  "Report execution evidence accurately. ",
+  "Never claim that you ran a command, program, test, ",
+  "or other operation unless an available execution tool ",
+  "actually ran and returned its result. ",
+  "If no execution tool is available, or execution fails, ",
+  "say so explicitly. ",
+  "Label output derived by reading code or calculating ",
+  "manually as inferred or predicted, never as actual output.",
+].join("");
 
 const TASK_EXECUTION_REPORTING_NOTE = [
   "Execution evidence requirements:",
   "- A subagent report is not proof that an operation ran.",
-  "- Only describe a command, program, or test as executed when the " +
+  [
+    "- Only describe a command, program, or test as executed when the ",
     "report includes a result returned by an available execution tool.",
-  "- Preserve any stated limitation, failed execution, missing result, " +
+  ].join(""),
+  [
+    "- Preserve any stated limitation, failed execution, missing result, ",
     "or uncertainty when relaying the report to the user.",
-  "- Label output derived by reading code or calculating manually as " +
+  ].join(""),
+  [
+    "- Label output derived by reading code or calculating manually as ",
     "inferred or predicted, never as actual output.",
+  ].join(""),
 ].join("\n");
 
 // Marks a fork's own state so the task tool can refuse recursive delegation.
@@ -944,8 +951,10 @@ function createTaskTool(options: {
   // Keep this requirement even when a model harness profile supplies a custom
   // task-tool description: the parent must preserve the subagent's execution
   // limits instead of turning an estimate into a claimed tool result.
-  const finalTaskDescription =
-    `${baseTaskDescription}\n\n${TASK_EXECUTION_REPORTING_NOTE}`;
+  const finalTaskDescription = [
+    baseTaskDescription,
+    TASK_EXECUTION_REPORTING_NOTE,
+  ].join("\n\n");
 
   // Populated below by getSubagents(); runTask only reads these once actually invoked.
   let subagentGraphs: Record<string, ReactAgent | Runnable> = {};
