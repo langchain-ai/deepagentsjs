@@ -50,6 +50,8 @@ import {
   SystemMessage,
   BaseMessage,
   type AgentMiddleware as _AgentMiddleware,
+  type ModelRequest,
+  type WrapModelCallHandler,
   context,
 } from "langchain";
 import { omitPayload } from "@langchain/core/tracers/tracer_langchain";
@@ -60,9 +62,10 @@ import {
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { ClientTool, ServerTool } from "@langchain/core/tools";
+import { ensureConfig, mergeConfigs } from "@langchain/core/runnables";
 import { ContextOverflowError } from "@langchain/core/errors";
 import { initChatModel } from "langchain/chat_models/universal";
-import { Command } from "@langchain/langgraph";
+import { Command, isGraphBubbleUp } from "@langchain/langgraph";
 
 import type {
   AnyBackendProtocol,
@@ -157,6 +160,13 @@ export interface SummarizationMiddlewareOptions {
   summaryPrompt?: string;
 
   /**
+   * Try reusing the automatic summary's agent request as a prompt prefix. Defaults to true.
+   * Explicit models, input trimming, and middleware that modifies the request downstream
+   * can prevent cache reuse. Set to false to always use the standalone prompt.
+   */
+  reuseAgentPrompt?: boolean;
+
+  /**
    * Max tokens to include when generating a summary.
    * If omitted, the complete selected conversation is provided to the summarizer.
    */
@@ -233,6 +243,41 @@ Conversation to summarize:
 {conversation}
 
 Summary:`;
+
+const CONTINUATION_INSTRUCTIONS =
+  "Pause the task for this reply. Summarize the older conversation so it can be replaced by your summary. Do not call tools. Reply with only the summary.\n\n";
+const OUTPUT_LIMIT_KEYS = [
+  "maxTokens",
+  "maxCompletionTokens",
+  "maxOutputTokens",
+  "max_tokens",
+  "max_completion_tokens",
+  "max_output_tokens",
+];
+
+function constrainsSummary(settings: Record<string, unknown>): boolean {
+  const choice = settings.toolChoice ?? settings.tool_choice;
+  const choiceType =
+    choice && typeof choice === "object" && "type" in choice
+      ? choice.type
+      : choice;
+  return (
+    (choiceType != null && choiceType !== "auto" && choiceType !== "none") ||
+    settings.response_format != null ||
+    settings.responseFormat != null ||
+    settings.responseSchema != null ||
+    settings.responseMimeType === "application/json" ||
+    settings.outputFormat != null ||
+    [settings.text, settings.outputConfig, settings.output_config].some(
+      (value) =>
+        value != null &&
+        typeof value === "object" &&
+        "format" in value &&
+        value.format != null,
+    ) ||
+    settings.mcp_servers != null
+  );
+}
 
 /**
  * Zod schema for a summarization event that tracks what was summarized and
@@ -324,6 +369,7 @@ export function createSummarizationMiddleware(
     model,
     backend,
     summaryPrompt = DEFAULT_SUMMARY_PROMPT,
+    reuseAgentPrompt = true,
     trimTokensToSummarize,
     historyPathPrefix = "/conversation_history",
   } = options;
@@ -942,6 +988,131 @@ export function createSummarizationMiddleware(
     return response.text;
   }
 
+  /** Replay the visible request privately rather than committing an extra handler response to the agent node. */
+  async function tryAgentPromptSummary(
+    request: ModelRequest,
+    effectiveMessages: BaseMessage[],
+    cutoffIndex: number,
+    resolvedModel: BaseChatModel,
+    maxInputTokens: number | undefined,
+  ): Promise<string | undefined> {
+    const settings = request.modelSettings ?? {};
+    if (
+      !reuseAgentPrompt ||
+      model != null ||
+      trimTokensToSummarize != null ||
+      request.model !== resolvedModel ||
+      typeof resolvedModel.bindTools !== "function" ||
+      request.responseFormat != null ||
+      request.tools.some(
+        (tool) =>
+          "type" in tool &&
+          typeof tool.type === "string" &&
+          tool.type !== "function",
+      ) ||
+      constrainsSummary(settings) ||
+      constrainsSummary({ toolChoice: request.toolChoice })
+    ) {
+      return;
+    }
+
+    const lastReply = effectiveMessages.findLastIndex(AIMessage.isInstance);
+    const prefix =
+      lastReply === -1
+        ? effectiveMessages
+        : [
+            ...truncateArgs(
+              effectiveMessages.slice(0, lastReply),
+              maxInputTokens,
+              request.systemMessage,
+              request.tools,
+            ).messages,
+            ...effectiveMessages.slice(lastReply),
+          ];
+    const scope = `The first ${cutoffIndex} conversation messages above this one (excluding the system prompt). The later conversation messages will be kept; use them only as context.`;
+    const instructions = new HumanMessage(
+      CONTINUATION_INSTRUCTIONS +
+        summaryPrompt.replace("{conversation}", scope),
+    );
+    const messages = [...prefix, instructions];
+
+    try {
+      const bindingOptions = { ...settings, tool_choice: request.toolChoice };
+      const invocationOptions = { ...bindingOptions, tools: request.tools };
+      const invocationParams = resolvedModel.invocationParams?.(
+        invocationOptions,
+      ) as Record<string, unknown> | undefined;
+      if (invocationParams && constrainsSummary(invocationParams)) {
+        return;
+      }
+      const outputLimits = OUTPUT_LIMIT_KEYS.map(
+        (key) =>
+          invocationParams?.[key] ??
+          settings[key] ??
+          (resolvedModel as unknown as Record<string, unknown>)[key],
+      ).filter(
+        (value): value is number => typeof value === "number" && value > 0,
+      );
+      const tokens = countTotalTokens(
+        messages,
+        request.systemMessage,
+        request.tools,
+      );
+      if (
+        maxInputTokens &&
+        tokens * tokenEstimationMultiplier + Math.max(0, ...outputLimits) >
+          maxInputTokens * 0.95
+      ) {
+        return;
+      }
+
+      const response = await resolvedModel
+        .bindTools(request.tools, bindingOptions)
+        .invoke(
+          [
+            ...(request.systemMessage?.text ? [request.systemMessage] : []),
+            ...messages,
+          ],
+          mergeConfigs(ensureConfig(), {
+            configurable: request.runtime.configurable,
+            signal: request.runtime.signal,
+            tags: ["nostream"],
+            metadata: { lc_source: "summarization" },
+          }),
+        );
+      if (
+        !AIMessage.isInstance(response) ||
+        response.tool_calls?.length ||
+        response.invalid_tool_calls?.length
+      ) {
+        return;
+      }
+      const {
+        finish_state,
+        normalized_finish_reason,
+        finish_reason,
+        stop_reason,
+      } = response.response_metadata;
+      if (
+        finish_state === "suspended" ||
+        (normalized_finish_reason != null &&
+          normalized_finish_reason !== "stop") ||
+        finish_reason === "length" ||
+        stop_reason === "max_tokens" ||
+        (response.usage_metadata?.output_tokens ?? 0) >=
+          Math.min(...outputLimits)
+      ) {
+        return;
+      }
+      return response.text.trim() || undefined;
+    } catch (err) {
+      if (isGraphBubbleUp(err) || request.runtime.signal?.aborted) {
+        throw err;
+      }
+      return;
+    }
+  }
+
   /**
    * Build the summary message with file path reference.
    */
@@ -983,6 +1154,7 @@ export function createSummarizationMiddleware(
     previousCutoffIndex: number | undefined,
     cutoffIndex: number,
     history: { path: string; create: boolean },
+    summarize?: () => Promise<string | undefined>,
   ): Promise<{
     summaryMessage: HumanMessage;
     filePath: string | null;
@@ -1002,7 +1174,9 @@ export function createSummarizationMiddleware(
       );
     }
 
-    const summary = await createSummary(messagesToSummarize, resolvedModel);
+    const summary =
+      (await summarize?.()) ??
+      (await createSummary(messagesToSummarize, resolvedModel));
     const summaryMessage = buildSummaryMessage(summary, filePath);
 
     const stateCutoffIndex =
@@ -1035,18 +1209,14 @@ export function createSummarizationMiddleware(
   }
 
   async function performSummarization(
-    request: {
-      messages: BaseMessage[];
-      state: Record<string, unknown>;
-      systemMessage?: SystemMessage | unknown;
-      tools?: (ServerTool | ClientTool)[] | unknown[];
-      [key: string]: unknown;
-    },
-    handler: (req: any) => any,
+    request: ModelRequest,
+    handler: WrapModelCallHandler,
+    effectiveMessages: BaseMessage[],
     truncatedMessages: BaseMessage[],
     resolvedModel: BaseChatModel,
     maxInputTokens: number | undefined,
-  ): Promise<any> {
+    proactive: boolean,
+  ): Promise<AIMessage | Command> {
     const cutoffIndex = determineCutoffIndex(truncatedMessages, maxInputTokens);
     if (cutoffIndex <= 0) {
       return handler({ ...request, messages: truncatedMessages });
@@ -1077,6 +1247,7 @@ export function createSummarizationMiddleware(
           if (!isContextOverflow(err)) {
             throw err;
           }
+          proactive = false;
         }
       }
     }
@@ -1102,6 +1273,16 @@ export function createSummarizationMiddleware(
         previousCutoffIndex,
         cutoffIndex,
         history,
+        proactive
+          ? () =>
+              tryAgentPromptSummary(
+                request,
+                effectiveMessages,
+                cutoffIndex,
+                resolvedModel,
+                maxInputTokens,
+              )
+          : undefined,
       );
 
     let modifiedMessages = [summaryMessage, ...preservedMessages];
@@ -1253,11 +1434,13 @@ export function createSummarizationMiddleware(
        * Step 3: Perform summarization
        */
       return performSummarization(
-        request as any,
+        request,
         handler,
+        effectiveMessages,
         truncatedMessages,
         resolvedModel,
         maxInputTokens,
+        shouldDoSummarization,
       );
     },
   });
