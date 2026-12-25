@@ -15,7 +15,7 @@ overrides:
   flatted@<3.4.2: 3.4.2
   protobufjs@<8.0.0: 7.6.6
   protobufjs@>=8.0.0 <8.6.0: 8.6.0
-  axios@<1.20.0: 1.20.0
+  axios@<1.21.0: 1.21.0
   '@grpc/grpc-js@>=1.14.0 <1.14.5': 1.14.5
   '@opentelemetry/core@<2.8.0': 2.8.0
   '@opentelemetry/propagator-jaeger@<2.9.0': 2.9.0
@@ -2514,8 +2514,8 @@ packages:
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
 
-  axios@1.20.0:
-    resolution: {integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==}
+  axios@1.21.0:
+    resolution: {integrity: sha512-YCzXMB53Q9PZBsh7yN7wtapit4WepwcHS2fP8QhGsBxSz5YtgYobV7GGlWlAJi+RxfU77GQTQi2DSLUma42EYA==}
 
   axios@1.21.1:
     resolution: {integrity: sha512-6eI5Q/Y4u/Um9dDlsRoq5pY2rxnUTv+L4PpLitnbk/i4jb3MxLZ5CsN5Ih3IysbeRYK4pR+P7qfMsOQl9fwwFQ==}
@@ -4063,14 +4063,14 @@ snapshots:
 
   '@daytona/analytics-api-client@0.234.3':
     dependencies:
-      axios: 1.20.0
+      axios: 1.21.0
     transitivePeerDependencies:
       - debug
       - supports-color
 
   '@daytona/api-client@0.234.3':
     dependencies:
-      axios: 1.20.0
+      axios: 1.21.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -4113,7 +4113,7 @@ snapshots:
 
   '@daytona/toolbox-api-client@0.234.3':
     dependencies:
-      axios: 1.20.0
+      axios: 1.21.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -5134,7 +5134,7 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  axios@1.20.0:
+  axios@1.21.0:
     dependencies:
       follow-redirects: 1.16.2
       form-data: 4.0.6
