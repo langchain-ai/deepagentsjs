@@ -379,24 +379,37 @@ function truncatePaginatedRead(
     }
 
     // Only advertise whole lines; the 0-indexed `nextOffset` after a 1-indexed `endLine` is numerically just `endLine`.
-    for (let index = boundaries.length - 1; index >= 0; index -= 1) {
-      const { endOffset, endLine } = boundaries[index];
-      const adjustedResult: ReadResult = {
-        totalLines: readResult.totalLines,
-        startLine: readResult.startLine,
-        endLine,
-        nextOffset: endLine,
-      };
-      const candidate = assembleRead(body.slice(0, endOffset), {
-        fields: [
-          ...describeReadWindow(adjustedResult),
-          "truncated due to size",
-        ],
-        notices: [...notices, truncationMsg],
-      });
-      if (candidate.length <= threshold) {
-        return candidate;
+    const partsFor = (endLine: number) => ({
+      fields: [
+        ...describeReadWindow({
+          totalLines: readResult.totalLines,
+          startLine: readResult.startLine,
+          endLine,
+          nextOffset: endLine,
+        }),
+        "truncated due to size",
+      ],
+      notices: [...notices, truncationMsg],
+    });
+    // A candidate's length is its body's plus what surrounds it, and both grow with the line,
+    // so the last line that fits is found by bisection without building each candidate.
+    const fits = ({ endOffset, endLine }: (typeof boundaries)[number]) =>
+      assembleRead("", partsFor(endLine)).length + endOffset <= threshold;
+    let low = 0;
+    let high = boundaries.length - 1;
+    let last = -1;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      if (fits(boundaries[middle])) {
+        last = middle;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
       }
+    }
+    if (last >= 0) {
+      const { endOffset, endLine } = boundaries[last];
+      return assembleRead(body.slice(0, endOffset), partsFor(endLine));
     }
   }
 
