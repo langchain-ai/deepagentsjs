@@ -175,7 +175,7 @@ export class DeepAgentsServer {
   private checkpointer: MemorySaver;
   private clientCapabilities: ACPCapabilities = {};
   private isRunning = false;
-  private currentPromptAbortController: AbortController | null = null;
+  private readonly promptAbortControllers = new Map<string, AbortController>();
   /** Prompts being streamed, by thread id, for the tool permission gate. */
   private activePrompts: Map<string, ActivePrompt> = new Map();
   private acpBackends: Map<string, ACPFilesystemBackend> = new Map();
@@ -617,8 +617,8 @@ export class DeepAgentsServer {
 
     session.lastActivityAt = new Date();
 
-    // Create abort controller for cancellation
-    this.currentPromptAbortController = new AbortController();
+    const abortController = new AbortController();
+    this.promptAbortControllers.set(sessionId, abortController);
 
     // Extract prompt text for logging
     const prompt = params.prompt as ContentBlock[];
@@ -647,6 +647,7 @@ export class DeepAgentsServer {
         agent,
         humanMessage,
         conn,
+        abortController,
       );
 
       this.log("Prompt completed:", { sessionId, stopReason });
@@ -659,7 +660,9 @@ export class DeepAgentsServer {
       this.log("Prompt error:", { sessionId, error: (error as Error).message });
       throw error;
     } finally {
-      this.currentPromptAbortController = null;
+      if (this.promptAbortControllers.get(sessionId) === abortController) {
+        this.promptAbortControllers.delete(sessionId);
+      }
     }
   }
 
@@ -681,8 +684,8 @@ export class DeepAgentsServer {
   private async handleCancel(params: CancelNotification): Promise<void> {
     this.log("Cancelling session:", params.sessionId);
 
-    if (this.currentPromptAbortController) {
-      this.currentPromptAbortController.abort();
+    if (typeof params.sessionId === "string") {
+      this.promptAbortControllers.get(params.sessionId)?.abort();
     }
   }
 
@@ -715,23 +718,23 @@ export class DeepAgentsServer {
     agent: ReturnType<typeof createDeepAgent>,
     humanMessage: HumanMessage,
     conn: AgentSideConnection,
+    abortController: AbortController,
   ): Promise<StopReason> {
     const config = {
       configurable: { thread_id: session.threadId },
-      signal: this.currentPromptAbortController?.signal,
+      signal: abortController.signal,
     };
 
     // Track active tool calls
     const activeToolCalls = new Map<string, ToolCallInfo>();
 
-    const abortController = this.currentPromptAbortController;
     const prompt: ActivePrompt = {
       session,
       conn,
       activeToolCalls,
       announced: new Set(),
-      signal: abortController?.signal,
-      abort: () => abortController?.abort(),
+      signal: abortController.signal,
+      abort: () => abortController.abort(),
       permissionQueue: Promise.resolve(),
     };
     this.activePrompts.set(session.threadId, prompt);
@@ -782,7 +785,7 @@ export class DeepAgentsServer {
       const eventKeys = Object.keys(event);
 
       // Check for cancellation
-      if (this.currentPromptAbortController?.signal.aborted) {
+      if (prompt.signal?.aborted) {
         this.log(
           "Stream cancelled, cleaning up tool calls:",
           activeToolCalls.size,

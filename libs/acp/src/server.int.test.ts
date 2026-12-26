@@ -283,7 +283,7 @@ describe("DeepAgentsServer Integration", () => {
           conn: unknown,
         ) => Promise<{ sessionId: string }>;
         handleCancel: (params: Record<string, unknown>) => Promise<void>;
-        currentPromptAbortController: AbortController | null;
+        promptAbortControllers: Map<string, AbortController>;
       };
 
       const mockConn = { sessionUpdate: vi.fn().mockResolvedValue(undefined) };
@@ -291,7 +291,7 @@ describe("DeepAgentsServer Integration", () => {
 
       // Simulate an active prompt
       const controller = new AbortController();
-      serverAny.currentPromptAbortController = controller;
+      serverAny.promptAbortControllers.set(sessionId, controller);
 
       expect(controller.signal.aborted).toBe(false);
 
@@ -312,14 +312,14 @@ describe("DeepAgentsServer Integration", () => {
           conn: unknown,
         ) => Promise<{ sessionId: string }>;
         handleCancel: (params: Record<string, unknown>) => Promise<void>;
-        currentPromptAbortController: AbortController | null;
+        promptAbortControllers: Map<string, AbortController>;
       };
 
       const mockConn = { sessionUpdate: vi.fn().mockResolvedValue(undefined) };
       const { sessionId } = await serverAny.handleNewSession({}, mockConn);
 
       const controller = new AbortController();
-      serverAny.currentPromptAbortController = controller;
+      serverAny.promptAbortControllers.set(sessionId, controller);
 
       // First cancel
       await serverAny.handleCancel({ sessionId });
