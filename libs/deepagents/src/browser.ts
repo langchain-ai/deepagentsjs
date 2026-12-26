@@ -34,7 +34,6 @@ export {
   REQUIRED_MIDDLEWARE_NAMES,
 } from "./profiles/index.js";
 
-export type { DeepAgentRunStream, SubagentRunStream } from "./stream.js";
 export type { SystemPromptConfig } from "./compat.js";
 export type {
   AnySubAgent,
@@ -91,9 +90,6 @@ export {
   GENERAL_PURPOSE_SUBAGENT,
   DEFAULT_GENERAL_PURPOSE_DESCRIPTION,
   DEFAULT_SUBAGENT_PROMPT,
-  // Completion callback middleware for async subagents
-  createCompletionCallbackMiddleware,
-  type CompletionCallbackOptions,
   // Other middleware types
   type FilesystemMiddlewareOptions,
   type FsToolName,
@@ -106,6 +102,7 @@ export {
   type AsyncSubAgent,
   type AsyncTask,
   type AsyncTaskStatus,
+  type TaskEvent,
 } from "./middleware/index.js";
 
 // Export shared state values (similar to LangGraph's messagesValue pattern)

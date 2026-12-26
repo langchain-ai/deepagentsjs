@@ -37,6 +37,11 @@ import { VirtualFileSystem } from "node-vfs-polyfill";
 
 import { VfsSandboxError, type VfsBackendOptions } from "./types.js";
 
+/** Full Unicode case folding, like Python's `str.casefold`. */
+function foldCase(text: string): string {
+  return text.toUpperCase().toLowerCase();
+}
+
 const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -403,6 +408,8 @@ function performStringReplacement(
  * ```
  */
 export class VfsBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   /** Private reference to the VirtualFileSystem instance */
   #vfs?: VirtualFileSystem;
 
@@ -510,16 +517,16 @@ export class VfsBackend implements BackendProtocolV2 {
     const raw = inputPath.trim() || ".";
     const normalizedInput = raw === "/" ? "." : path.posix.normalize(raw);
 
-    const candidate =
-      normalizedInput === this.#workingDirectory ||
-      normalizedInput.startsWith(`${this.#workingDirectory}/`)
-        ? normalizedInput
-        : path.posix.resolve(
-            this.#workingDirectory,
-            normalizedInput.startsWith("/")
-              ? normalizedInput.slice(1)
-              : normalizedInput,
-          );
+    // Every input is a virtual path under the working directory. The internal
+    // directory itself is not accepted as an input form: `/workspace/x` would
+    // otherwise name the same file as `/x` and slip past permission rules
+    // written for `/x`.
+    const candidate = path.posix.resolve(
+      this.#workingDirectory,
+      normalizedInput.startsWith("/")
+        ? normalizedInput.slice(1)
+        : normalizedInput,
+    );
 
     if (
       candidate !== this.#workingDirectory &&
@@ -531,12 +538,18 @@ export class VfsBackend implements BackendProtocolV2 {
     return candidate;
   }
 
+  /**
+   * Map a path inside the working directory to the absolute virtual path the
+   * agent sees (`/workspace/src/a.ts` becomes `/src/a.ts`).
+   *
+   * Paths must be absolute: permission rules only apply to absolute paths.
+   */
   #toPublicPath(absolutePath: string): string {
     const relative = path.posix.relative(this.#workingDirectory, absolutePath);
     if (!relative || relative === ".") {
-      return ".";
+      return "/";
     }
-    return relative;
+    return `/${relative}`;
   }
 
   #walk(
@@ -1000,6 +1013,7 @@ export class VfsBackend implements BackendProtocolV2 {
     searchPath: string = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
     this.#ensureInitialized();
 
@@ -1007,6 +1021,7 @@ export class VfsBackend implements BackendProtocolV2 {
     if (!resolvedPath || !this.instance.existsSync(resolvedPath)) {
       return { matches: [] };
     }
+    const needle = options.ignoreCase ? foldCase(pattern) : pattern;
 
     let rootStat: Stats;
     try {
@@ -1049,7 +1064,8 @@ export class VfsBackend implements BackendProtocolV2 {
 
       const lines = text.split("\n");
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i].includes(pattern)) {
+        const line = options.ignoreCase ? foldCase(lines[i]) : lines[i];
+        if (line.includes(needle)) {
           matches.push({
             path: publicPath,
             line: i + 1,
@@ -1112,7 +1128,7 @@ export class VfsBackend implements BackendProtocolV2 {
 
       if (globMatchesPath(effectivePattern, relPath)) {
         files.push({
-          path: relPath,
+          path: this.#toPublicPath(entryPath),
           is_dir: isDir,
           size,
           modified_at: mtime.toISOString(),

@@ -96,8 +96,45 @@ describe("offloadMessages", () => {
     const [result] = await offloadMessages([message], backend, "/blobs", cache);
 
     expect((result as ToolMessage).content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
+  });
+
+  it("keeps a block's other metadata through offload and hydration", async () => {
+    const backend = fakeBackend();
+    const cache = new Map();
+    const block = {
+      type: "image",
+      mimeType: "image/png",
+      data: PNG_BASE64,
+      metadata: { name: "screenshot.png" },
+    };
+
+    const [stubbed] = await offloadMessages(
+      [toolResult(block)],
+      backend,
+      "/blobs",
+      cache,
+    );
+    const [hydrated] = await hydrateMessages(
+      [stubbed],
+      backend,
+      "/blobs",
+      cache,
+    );
+
+    expect((stubbed as ToolMessage).content).toEqual([
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { name: "screenshot.png", [BLOB_REF_KEY]: PNG_DIGEST },
+      },
+    ]);
+    expect((hydrated as ToolMessage).content).toEqual([block]);
   });
 
   it("uploads identical content only once", async () => {
@@ -201,7 +238,11 @@ describe("offloadMessages", () => {
 
     expect(result).toBeInstanceOf(HumanMessage);
     expect((result as HumanMessage).content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
   });
 });
@@ -242,7 +283,11 @@ describe("offloadToolResult", () => {
     )) as typeof command;
 
     expect((result.update.messages[0] as ToolMessage).content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
     expect(result.update.files).toEqual({ foo: "bar" });
   });
@@ -322,7 +367,11 @@ describe("offloadHumanMessages", () => {
 
     expect(result).toHaveLength(1);
     expect((result[0] as HumanMessage).content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
   });
 
@@ -404,7 +453,7 @@ describe("hydrateMessages", () => {
     toolResult({
       type: "image",
       mimeType: "image/png",
-      [BLOB_REF_KEY]: PNG_DIGEST,
+      metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
     });
 
   it("resolves a reference from the cache without calling the backend", async () => {
@@ -424,6 +473,27 @@ describe("hydrateMessages", () => {
       { type: "image", mimeType: "image/png", data: PNG_BASE64 },
     ]);
     expect(downloadFiles).not.toHaveBeenCalled();
+  });
+
+  it("resolves a top-level reference written by earlier versions", async () => {
+    const cache = new Map();
+    cache.set(PNG_DIGEST, PNG_BASE64);
+    const legacy = toolResult({
+      type: "image",
+      mimeType: "image/png",
+      [BLOB_REF_KEY]: PNG_DIGEST,
+    });
+
+    const [result] = await hydrateMessages(
+      [legacy],
+      fakeBackend(),
+      "/blobs",
+      cache,
+    );
+
+    expect((result as ToolMessage).content).toEqual([
+      { type: "image", mimeType: "image/png", data: PNG_BASE64 },
+    ]);
   });
 
   it("falls back to the backend on a cache miss, then caches the result", async () => {
@@ -488,7 +558,7 @@ describe("hydrateMessages", () => {
     const message = toolResult({
       type: "image",
       mimeType: "image/png",
-      [BLOB_REF_KEY]: [],
+      metadata: { [BLOB_REF_KEY]: [] },
     });
 
     const run = async () =>
@@ -511,7 +581,11 @@ describe("hydrateMessages", () => {
 
     expect(result).not.toBe(message);
     expect(message.content).toEqual([
-      { type: "image", mimeType: "image/png", [BLOB_REF_KEY]: PNG_DIGEST },
+      {
+        type: "image",
+        mimeType: "image/png",
+        metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
+      },
     ]);
   });
 
@@ -539,7 +613,7 @@ describe("hydrateMessages", () => {
         {
           type: "image",
           mimeType: "image/png",
-          [BLOB_REF_KEY]: PNG_DIGEST,
+          metadata: { [BLOB_REF_KEY]: PNG_DIGEST },
         } as never,
       ],
     });

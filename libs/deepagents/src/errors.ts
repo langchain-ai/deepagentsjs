@@ -7,7 +7,8 @@
 export type ConfigurationErrorCode =
   | "TOOL_NAME_COLLISION"
   | "SKILL_TOOLS_DUPLICATE_NAME"
-  | "SKILL_TOOLS_UNSUPPORTED_TYPE";
+  | "SKILL_TOOLS_UNSUPPORTED_TYPE"
+  | "SKILLS_PERMISSIONS_CONFLICT";
 
 const CONFIGURATION_ERROR_SYMBOL = Symbol.for("deepagents.configuration_error");
 

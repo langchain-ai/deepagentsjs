@@ -4,6 +4,7 @@ import { register as registerAnthropicOpus47 } from "./anthropic-opus-4-7.js";
 import { register as registerAnthropicSonnet46 } from "./anthropic-sonnet-4-6.js";
 import { register as registerAnthropicHaiku45 } from "./anthropic-haiku-4-5.js";
 import { register as registerOpenaiCodex } from "./openai-codex.js";
+import { register as registerSelectiveDelegation } from "./selective-delegation.js";
 
 /**
  * Register all built-in harness profiles and snapshot the resulting
@@ -20,6 +21,7 @@ export function loadBuiltinProfiles(): void {
   registerAnthropicSonnet46();
   registerAnthropicHaiku45();
   registerOpenaiCodex();
+  registerSelectiveDelegation();
 
   snapshotBuiltinKeys();
 }

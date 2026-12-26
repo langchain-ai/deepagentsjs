@@ -3,6 +3,7 @@ import {
   humanInTheLoopMiddleware,
   anthropicPromptCachingMiddleware,
   bedrockPromptCachingMiddleware,
+  modelRefusalMiddleware,
   SystemMessage,
   type AgentMiddleware,
 } from "langchain";
@@ -29,9 +30,12 @@ import {
 } from "./middleware/index.js";
 import { StateBackend } from "./backends/state.js";
 import { ConfigurationError } from "./errors.js";
+import { withSkillsPermissions } from "./middleware/skills.js";
+import type { FilesystemPermission } from "./permissions/types.js";
 import type { SystemPromptConfig } from "./compat.js";
 import { InteropZodObject } from "@langchain/core/utils/types";
 import { createCacheBreakpointMiddleware } from "./middleware/cache.js";
+import { createParentNotifierMiddleware } from "./middleware/parent_notifier.js";
 import { createToolExclusionMiddleware } from "./middleware/tool_exclusion.js";
 import { mergeMiddleware, mergeMiddlewareStack } from "./middleware/utils.js";
 import {
@@ -55,7 +59,8 @@ import type {
  */
 import type * as _messages from "@langchain/core/messages";
 import type * as _langgraph from "@langchain/langgraph";
-import type { AnyStateSchema, StreamTransformer } from "@langchain/langgraph";
+import type { AnyStateSchema } from "@langchain/langgraph";
+import { deepAgentStateSchema } from "./values.js";
 import {
   resolveHarnessProfile,
   applyProfilePrompt,
@@ -149,9 +154,6 @@ export function createDeepAgent<
   const TMiddleware extends readonly AgentMiddleware[] = readonly [],
   const TSubagents extends readonly AnySubAgent[] = readonly [],
   const TTools extends readonly (ClientTool | ServerTool)[] = readonly [],
-  const TStreamTransformers extends ReadonlyArray<
-    () => StreamTransformer<any>
-  > = readonly [],
   TStateSchema extends AnyStateSchema | InteropZodObject | undefined =
     undefined,
   const TSkills extends readonly string[] | undefined = undefined,
@@ -162,7 +164,6 @@ export function createDeepAgent<
     TMiddleware,
     TSubagents,
     TTools,
-    TStreamTransformers,
     TStateSchema,
     TSkills
   > = {} as CreateDeepAgentParams<
@@ -171,7 +172,6 @@ export function createDeepAgent<
     TMiddleware,
     TSubagents,
     TTools,
-    TStreamTransformers,
     TStateSchema,
     TSkills
   >,
@@ -193,7 +193,6 @@ export function createDeepAgent<
     memory,
     skills,
     permissions = [],
-    streamTransformers = [],
   } = params;
 
   const collidingTools = tools
@@ -334,17 +333,22 @@ export function createDeepAgent<
    * is picked here rather than left to replace the default by name, because
    * without `sources` there is no default to replace and it would run with
    * the novel middleware instead.
+   *
+   * Either way it pins skills under the stack's permission `rules`: a custom
+   * one without rules of its own is given them, and one with different rules
+   * is a configuration error.
    */
   const resolveSkillsMiddleware = (
     sources: readonly string[] | undefined,
     custom: readonly AgentMiddleware[],
+    rules: readonly FilesystemPermission[],
   ): AgentMiddleware[] => {
     const passed = custom.findLast(
       (entry) => entry.name === "SkillsMiddleware",
     );
-    if (passed !== undefined) return [passed];
+    if (passed !== undefined) return [withSkillsPermissions(passed, rules)];
     return sources != null && sources.length > 0
-      ? [createSkillsMiddleware({ backend, sources })]
+      ? [createSkillsMiddleware({ backend, sources, permissions: rules })]
       : [];
   };
 
@@ -365,16 +369,20 @@ export function createDeepAgent<
     // The general-purpose subagent and forks take the main agent's skills. A
     // fork may bring its own skills middleware instead, but its own `skills`
     // are rejected by the subagent middleware.
+    const subagentPermissions = input.permissions ?? permissions;
     const subagentSkillsMiddleware = generalPurpose
-      ? resolveSkillsMiddleware(skills, customMiddleware)
+      ? resolveSkillsMiddleware(skills, customMiddleware, subagentPermissions)
       : resolveSkillsMiddleware(
           forked ? skills : input.skills,
           inputMiddleware,
+          subagentPermissions,
         );
 
     let subagentMiddleware = mergeMiddlewareStack(
       subagentDefaultMiddleware,
-      inputMiddleware,
+      inputMiddleware.map((entry) =>
+        withSkillsPermissions(entry, subagentPermissions),
+      ),
       [
         // Resolve profile middleware per stack so factories create fresh instances.
         ...resolveMiddleware(subagentProfile.extraMiddleware),
@@ -392,6 +400,8 @@ export function createDeepAgent<
               }),
             ]
           : []),
+        // Last, so a spec's `modelFallbackMiddleware` catches refusals first.
+        modelRefusalMiddleware(),
       ],
     );
 
@@ -473,14 +483,20 @@ export function createDeepAgent<
     );
     generalPurposeSpec.middleware = mergeMiddlewareStack(
       generalPurposeSpec.middleware ?? [],
-      customMiddleware,
+      customMiddleware.map((entry) =>
+        withSkillsPermissions(entry, permissions),
+      ),
       [],
       { appendNew: false },
     );
     inlineSubagents.unshift(generalPurposeSpec);
   }
 
-  const skillsMiddleware = resolveSkillsMiddleware(skills, customMiddleware);
+  const skillsMiddleware = resolveSkillsMiddleware(
+    skills,
+    customMiddleware,
+    permissions,
+  );
 
   // Built-in middleware array - core middleware with known types.
   // This tuple is typed without conditional spreads to preserve tuple inference.
@@ -499,6 +515,7 @@ export function createDeepAgent<
       defaultInterruptOn: interruptOn,
       subagents: inlineSubagents,
       generalPurposeAgent: false,
+      taskDescription: toolOverrides.task ?? null,
       parentSystemPrompt: finalSystemPrompt,
     }),
     // Automatically summarizes conversation history when token limits are approached.
@@ -518,6 +535,8 @@ export function createDeepAgent<
 
   // Runtime middleware array: combine core middleware, custom overrides, and tail middleware.
   const coreMiddleware: AgentMiddleware[] = [
+    // Wakes the agent that launched this one as an async subagent, when its run ends.
+    createParentNotifierMiddleware(),
     fsMiddleware,
     subagentMiddleware,
     summarizationMiddleware,
@@ -541,11 +560,15 @@ export function createDeepAgent<
     ...memoryMiddleware,
     // Optional human-in-the-loop tool interrupts.
     ...(interruptOn ? [humanInTheLoopMiddleware({ interruptOn })] : []),
+    // In the tail, so a caller's `modelFallbackMiddleware` catches refusals first.
+    modelRefusalMiddleware(),
   ];
 
+  // A custom skills middleware replaces the tail's by name, so it gets the
+  // agent's permission rules here too.
   let middleware: AgentMiddleware[] = mergeMiddlewareStack(
     coreMiddleware,
-    customMiddleware,
+    customMiddleware.map((entry) => withSkillsPermissions(entry, permissions)),
     tailMiddleware,
   );
 
@@ -573,7 +596,7 @@ export function createDeepAgent<
   const agent = createAgent({
     model,
     ...(finalSystemPrompt !== "" && { systemPrompt: finalSystemPrompt }),
-    stateSchema,
+    stateSchema: deepAgentStateSchema(stateSchema),
     tools: effectiveTools,
     middleware,
     ...(responseFormat !== null && { responseFormat }),
@@ -581,7 +604,6 @@ export function createDeepAgent<
     checkpointer,
     store,
     name,
-    streamTransformers,
   }).withConfig({
     recursionLimit: 10_000,
     metadata: {
@@ -611,7 +633,6 @@ export function createDeepAgent<
    * - Middleware: AllMiddleware (built-in + custom + subagent middleware for state inference)
    * - Tools: TTools
    * - Subagents: TSubagents (for type-safe streaming)
-   * - StreamTransformers: TStreamTransformers
    */
   return agent as unknown as DeepAgent<
     DeepAgentTypeConfig<
@@ -620,8 +641,7 @@ export function createDeepAgent<
       ContextSchema,
       AllMiddleware,
       TTools,
-      TSubagents,
-      TStreamTransformers
+      TSubagents
     >
   >;
 }

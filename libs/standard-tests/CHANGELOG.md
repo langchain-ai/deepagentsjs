@@ -1,5 +1,11 @@
 # @langchain/sandbox-standard-tests
 
+## 2.0.2
+
+### Patch Changes
+
+- [#1161](https://github.com/langchain-ai/deepagentsjs/pull/1161) [`1ce95e9`](https://github.com/langchain-ai/deepagentsjs/commit/1ce95e9d303e09df0b653f995a86bec36d09858d) Thanks [@thushanth-bengre-langchain](https://github.com/thushanth-bengre-langchain)! - The `glob` tests expect absolute paths in results, matching `BaseSandbox.glob`.
+
 ## 2.0.1
 
 ## 2.0.1-rc.0

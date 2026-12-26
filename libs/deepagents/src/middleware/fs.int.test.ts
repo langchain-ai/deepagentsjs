@@ -757,17 +757,23 @@ describe("Filesystem Middleware Integration Tests", () => {
         config,
       );
 
+      // The model may replace the file with `write_file`, or read it and swap
+      // the text with `edit_file`; either way the file must end up overwritten.
       const messages = response.messages;
-      const writeMessage = messages.find(
-        (msg) => ToolMessage.isInstance(msg) && msg.name === "write_file",
+      const changeMessage = messages.find(
+        (msg) =>
+          ToolMessage.isInstance(msg) &&
+          (msg.name === "write_file" || msg.name === "edit_file"),
       );
 
-      expect(writeMessage).toBeDefined();
-      expect(writeMessage!.content.toString()).toContain("Successfully wrote");
-      expect(writeMessage!.content.toString()).not.toContain("already exists");
-      expect(response.files?.["/existing.txt"]?.content).toContain(
-        "new content",
+      expect(changeMessage).toBeDefined();
+      expect(changeMessage!.content.toString()).toMatch(
+        /Successfully (wrote|replaced)/,
       );
+      expect(changeMessage!.content.toString()).not.toContain("already exists");
+      const content = response.files?.["/existing.txt"]?.content;
+      expect(content).toContain("new content");
+      expect(content).not.toContain("Already exists");
       expect(response.files?.["/existing.txt"]?.content).not.toContain(
         "Already exists",
       );
@@ -865,7 +871,9 @@ describe("Filesystem Middleware Integration Tests", () => {
       const response = await agent.invoke(
         {
           messages: [
-            new HumanMessage("Use glob to find all Python files in /memories"),
+            new HumanMessage(
+              "Use the glob tool with path '/memories' and pattern '**/*.py' to find all Python files",
+            ),
           ],
           files: {},
         } as any,

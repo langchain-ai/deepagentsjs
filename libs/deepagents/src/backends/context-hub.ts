@@ -23,7 +23,11 @@ import type {
   WriteResult,
 } from "./protocol.js";
 import { applyGrepMaxCount } from "./protocol.js";
-import { normalizeReadPagination, performStringReplacement } from "./utils.js";
+import {
+  literalLineMatcher,
+  normalizeReadPagination,
+  performStringReplacement,
+} from "./utils.js";
 
 const CONTEXT_URL_COMMIT_PATH_RE = /^\/context\/([^/]+)\/([0-9a-f]{8})$/;
 const LEGACY_URL_COMMIT_PATH_RE = /^\/hub\/([^/]+)\/([^/:]+):([0-9a-f]{8})$/;
@@ -293,6 +297,8 @@ function mapHubFileOperationError(error: unknown): FileOperationError {
  * absolute changes. Retries are bounded by `MAX_CONFLICT_RETRIES`.
  */
 export class ContextHubBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   private identifier: string;
   private client: Client;
   /** Last durable Hub file state; `null` means the next access must load it. */
@@ -328,6 +334,18 @@ export class ContextHubBackend implements BackendProtocolV2 {
 
   private static stripPrefix(path: string): string {
     return path.replace(/^\/+/, "");
+  }
+
+  /**
+   * `filePath` relative to the glob root `root`, or `null` when it is outside
+   * it. An exact file root yields the file's basename.
+   */
+  private static relativeToRoot(filePath: string, root: string): string | null {
+    if (!root) return filePath;
+    if (filePath === root) return filePath.slice(filePath.lastIndexOf("/") + 1);
+    return filePath.startsWith(`${root}/`)
+      ? filePath.slice(root.length + 1)
+      : null;
   }
 
   private static toHubUnavailableError(error: unknown): string {
@@ -931,7 +949,9 @@ export class ContextHubBackend implements BackendProtocolV2 {
     path: string | null = null,
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
+    const matchesLine = literalLineMatcher(pattern, options.ignoreCase);
     let cache: Record<string, string>;
     try {
       cache = await this.ensureCache();
@@ -958,7 +978,7 @@ export class ContextHubBackend implements BackendProtocolV2 {
       const lines = content.split("\n");
       for (let index = 0; index < lines.length; index++) {
         const line = lines[index];
-        if (line.includes(pattern)) {
+        if (matchesLine(line)) {
           matches.push({ path: `/${filePath}`, line: index + 1, text: line });
         }
       }
@@ -967,7 +987,9 @@ export class ContextHubBackend implements BackendProtocolV2 {
     return applyGrepMaxCount({ result: { matches }, maxCount });
   }
 
-  async glob(pattern: string, _path: string = "/"): Promise<GlobResult> {
+  async glob(pattern: string, path: string = "/"): Promise<GlobResult> {
+    const root = trimTrailingSlashes(ContextHubBackend.stripPrefix(path));
+
     let cache: Record<string, string>;
     try {
       cache = await this.ensureCache();
@@ -978,12 +1000,13 @@ export class ContextHubBackend implements BackendProtocolV2 {
       throw error;
     }
 
+    const isMatch = (candidate: string) =>
+      micromatch.isMatch(`/${candidate}`, pattern, FNMATCH_OPTIONS) ||
+      micromatch.isMatch(candidate, pattern, FNMATCH_OPTIONS);
     const files: FileInfo[] = [];
     for (const filePath of Object.keys(cache)) {
-      if (
-        micromatch.isMatch(`/${filePath}`, pattern, FNMATCH_OPTIONS) ||
-        micromatch.isMatch(filePath, pattern, FNMATCH_OPTIONS)
-      ) {
+      const relative = ContextHubBackend.relativeToRoot(filePath, root);
+      if (relative !== null && (isMatch(relative) || isMatch(filePath))) {
         files.push({ path: `/${filePath}`, is_dir: false });
       }
     }

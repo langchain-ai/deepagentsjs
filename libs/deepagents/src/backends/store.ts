@@ -187,6 +187,8 @@ export interface StoreBackendOptions<StateT = unknown> extends BackendOptions {
  * to legacy assistant_id-based isolation.
  */
 export class StoreBackend implements BackendProtocolV2 {
+  readonly supportsGrepIgnoreCase = true;
+
   private stateAndStore: StateAndStore | undefined;
   private storeOverride: BaseStore | undefined;
   private _namespace: string[] | StoreBackendNamespaceFactory | undefined;
@@ -729,6 +731,7 @@ export class StoreBackend implements BackendProtocolV2 {
     path: string = "/",
     glob: string | null = null,
     maxCount: number | null = null,
+    options: { ignoreCase?: boolean } = {},
   ): Promise<GrepResult> {
     const store = this.getStore();
     const namespace = this.getNamespace();
@@ -744,7 +747,13 @@ export class StoreBackend implements BackendProtocolV2 {
       }
     }
 
-    const matches = grepMatchesFromFiles(files, pattern, path, glob);
+    const matches = grepMatchesFromFiles(
+      files,
+      pattern,
+      path,
+      glob,
+      options.ignoreCase,
+    );
     return applyGrepMaxCount({ result: { matches }, maxCount });
   }
 

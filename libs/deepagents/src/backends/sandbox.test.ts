@@ -676,6 +676,27 @@ describe("BaseSandbox", () => {
       expect(sandbox.executedCommands[0]).toContain("grep");
     });
 
+    it("should pass -i to grep when ignoreCase is set", async () => {
+      const sandbox = new MockSandbox();
+
+      await sandbox.grep("hello", "/", null, null, { ignoreCase: true });
+      await sandbox.grep("hello", "/", "*.txt", null, { ignoreCase: true });
+
+      expect(sandbox.executedCommands[0]).toContain("grep -rHnFi ");
+      expect(sandbox.executedCommands[1]).toContain("grep -HnFi ");
+    });
+
+    it("should only claim ignoreCase support for the built-in grep", () => {
+      class CustomGrepSandbox extends MockSandbox {
+        async grep() {
+          return { matches: [] };
+        }
+      }
+
+      expect(new MockSandbox().supportsGrepIgnoreCase).toBe(true);
+      expect(new CustomGrepSandbox().supportsGrepIgnoreCase).toBe(false);
+    });
+
     it("should return empty matches array for no matches", async () => {
       const sandbox = new MockSandbox();
       sandbox.execute = vi.fn().mockResolvedValue({
@@ -732,9 +753,9 @@ describe("BaseSandbox", () => {
       expect(result.error).toBeUndefined();
       // Only .py files should match, readme.md should be filtered out
       expect(result.files!.length).toBe(2);
-      expect(result.files!.some((f) => f.path === "test.py")).toBe(true);
-      expect(result.files!.some((f) => f.path === "main.py")).toBe(true);
-      expect(result.files!.some((f) => f.path === "readme.md")).toBe(false);
+      expect(result.files!.some((f) => f.path === "/test.py")).toBe(true);
+      expect(result.files!.some((f) => f.path === "/main.py")).toBe(true);
+      expect(result.files!.some((f) => f.path === "/readme.md")).toBe(false);
     });
 
     it("should support recursive ** glob patterns", async () => {
@@ -754,10 +775,12 @@ describe("BaseSandbox", () => {
       const result = await sandbox.glob("**/*.ts", "/workspace");
       expect(result.error).toBeUndefined();
       expect(result.files!.length).toBe(2);
-      expect(result.files!.some((f) => f.path === "src/main.ts")).toBe(true);
-      expect(result.files!.some((f) => f.path === "src/utils/helper.ts")).toBe(
-        true,
-      );
+      expect(
+        result.files!.some((f) => f.path === "/workspace/src/main.ts"),
+      ).toBe(true);
+      expect(
+        result.files!.some((f) => f.path === "/workspace/src/utils/helper.ts"),
+      ).toBe(true);
     });
 
     it("should include -L flag to follow symlinks", async () => {

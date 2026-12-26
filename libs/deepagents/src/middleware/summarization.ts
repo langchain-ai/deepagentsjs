@@ -52,7 +52,11 @@ import {
   type AgentMiddleware as _AgentMiddleware,
   context,
 } from "langchain";
-import { getBufferString } from "@langchain/core/messages";
+import { omitPayload } from "@langchain/core/tracers/tracer_langchain";
+import {
+  addNotificationMetadata,
+  getBufferString,
+} from "@langchain/core/messages";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseLanguageModel } from "@langchain/core/language_models/base";
 import type { ClientTool, ServerTool } from "@langchain/core/tools";
@@ -177,18 +181,12 @@ const DEFAULT_MESSAGES_TO_KEEP = 20;
 // Fallback defaults when model has no profile (matches Python's fallback)
 const FALLBACK_TRIGGER: ContextSize = { type: "tokens", value: 170_000 };
 const FALLBACK_KEEP: ContextSize = { type: "messages", value: 6 };
-const FALLBACK_TRUNCATE_ARGS: TruncateArgsSettings = {
-  trigger: { type: "messages", value: 20 },
-  keep: { type: "messages", value: 20 },
-};
+const FALLBACK_TRUNCATE_ARGS: TruncateArgsSettings = {};
 
 // Profile-based defaults (when model has max_input_tokens in profile)
 const PROFILE_TRIGGER: ContextSize = { type: "fraction", value: 0.85 };
 const PROFILE_KEEP: ContextSize = { type: "fraction", value: 0.1 };
-const PROFILE_TRUNCATE_ARGS: TruncateArgsSettings = {
-  trigger: { type: "fraction", value: 0.85 },
-  keep: { type: "fraction", value: 0.1 },
-};
+const PROFILE_TRUNCATE_ARGS: TruncateArgsSettings = {};
 
 /**
  * Compute summarization defaults based on model profile.
@@ -253,6 +251,8 @@ const SummarizationEventSchema = z.object({
   summaryMessage: z.instanceof(HumanMessage),
   /** Path where the conversation history was offloaded, or null if offload failed. */
   filePath: z.string().nullable(),
+  /** Whether to retain history across failed offloads; absent in legacy checkpoints. */
+  historyWritten: z.boolean().optional(),
 });
 
 /**
@@ -379,36 +379,12 @@ export function createSummarizationMiddleware(
     }
   }
 
-  // Session ID for this middleware instance (fallback if no thread_id)
-  let sessionId: string | null = null;
-
   // Calibration multiplier for token estimation. countTokensApproximately
   // can significantly undercount (e.g. it ignores tool_use content blocks,
   // JSON structural overhead). After a ContextOverflowError we learn the
   // gap between estimated and actual tokens and adjust future comparisons
   // so proactive summarization fires before the hard limit is hit.
   let tokenEstimationMultiplier = 1.0;
-
-  /**
-   * Get or create session ID for history file naming.
-   */
-  function getSessionId(state: Record<string, unknown>): string {
-    if (state._summarizationSessionId) {
-      return state._summarizationSessionId as string;
-    }
-    if (!sessionId) {
-      sessionId = `session_${crypto.randomUUID().substring(0, 8)}`;
-    }
-    return sessionId;
-  }
-
-  /**
-   * Get the history file path.
-   */
-  function getHistoryPath(state: Record<string, unknown>): string {
-    const id = getSessionId(state);
-    return `${historyPathPrefix}/${id}.md`;
-  }
 
   /**
    * Cached resolved model to avoid repeated initChatModel calls
@@ -863,9 +839,8 @@ export function createSummarizationMiddleware(
   async function offloadToBackend(
     resolvedBackend: BackendProtocolV2,
     messages: BaseMessage[],
-    state: Record<string, unknown>,
+    { path: filePath, create }: { path: string; create: boolean },
   ): Promise<string | null> {
-    const filePath = getHistoryPath(state);
     const filteredMessages = filterSummaryMessages(messages);
 
     const timestamp = new Date().toISOString();
@@ -875,18 +850,13 @@ export function createSummarizationMiddleware(
     try {
       // Read existing content as raw bytes (no string decode needed)
       let existingBytes: Uint8Array | null = null;
-      if (resolvedBackend.downloadFiles) {
-        try {
-          const responses = await resolvedBackend.downloadFiles([filePath]);
-          if (
-            responses.length > 0 &&
-            responses[0].content &&
-            !responses[0].error
-          ) {
-            existingBytes = responses[0].content;
-          }
-        } catch {
-          // File doesn't exist yet, that's fine
+      if (!create) {
+        const [response] =
+          (await resolvedBackend.downloadFiles?.([filePath])) ?? [];
+        if (response?.content && !response.error) {
+          existingBytes = response.content;
+        } else if (response?.error !== "file_not_found") {
+          throw new Error(response?.error ?? "No history content returned");
         }
       }
 
@@ -964,9 +934,10 @@ export function createSummarizationMiddleware(
     const conversation = getBufferString(messagesToSummarize);
     const prompt = summaryPrompt.replace("{conversation}", conversation);
 
-    const response = await chatModel.invoke([
-      new HumanMessage({ content: prompt }),
-    ]);
+    const response = await chatModel.invoke(
+      [new HumanMessage({ content: prompt })],
+      { tags: ["nostream"] },
+    );
 
     return response.text;
   }
@@ -995,9 +966,8 @@ export function createSummarizationMiddleware(
       content = `Here is a summary of the conversation to date:\n\n${summary}`;
     }
 
-    return new HumanMessage({
-      content,
-      additional_kwargs: { lc_source: "summarization" },
+    return addNotificationMetadata(new HumanMessage({ content }), {
+      source: "summarization",
     });
   }
 
@@ -1012,6 +982,7 @@ export function createSummarizationMiddleware(
     state: Record<string, unknown>,
     previousCutoffIndex: number | undefined,
     cutoffIndex: number,
+    history: { path: string; create: boolean },
   ): Promise<{
     summaryMessage: HumanMessage;
     filePath: string | null;
@@ -1021,7 +992,7 @@ export function createSummarizationMiddleware(
     const filePath = await offloadToBackend(
       resolvedBackend,
       messagesToSummarize,
-      state,
+      history,
     );
 
     if (filePath === null) {
@@ -1110,11 +1081,18 @@ export function createSummarizationMiddleware(
       }
     }
 
-    const previousEvent = request.state._summarizationEvent;
-    const previousCutoffIndex =
-      previousEvent != null
-        ? (previousEvent as SummarizationEvent).cutoffIndex
-        : undefined;
+    const previousEvent = request.state._summarizationEvent as
+      | SummarizationEvent
+      | undefined;
+    const previousCutoffIndex = previousEvent?.cutoffIndex;
+
+    const persistedId = request.state._summarizationSessionId;
+    const existingId = typeof persistedId === "string" ? persistedId : "";
+    const sessionId = existingId || `session_${crypto.randomUUID()}`;
+    const history = {
+      path: `${historyPathPrefix}/${sessionId}.md`,
+      create: !previousEvent || previousEvent.historyWritten === false,
+    };
 
     const { summaryMessage, filePath, stateCutoffIndex } =
       await summarizeMessages(
@@ -1123,6 +1101,7 @@ export function createSummarizationMiddleware(
         request.state,
         previousCutoffIndex,
         cutoffIndex,
+        history,
       );
 
     let modifiedMessages = [summaryMessage, ...preservedMessages];
@@ -1157,6 +1136,7 @@ export function createSummarizationMiddleware(
         request.state,
         previousCutoffIndex,
         truncatedMessages.length,
+        { ...history, create: history.create && filePath === null },
       );
 
       finalSummaryMessage = reSumResult.summaryMessage;
@@ -1174,14 +1154,17 @@ export function createSummarizationMiddleware(
           cutoffIndex: finalStateCutoffIndex,
           summaryMessage: finalSummaryMessage,
           filePath: finalFilePath,
+          historyWritten:
+            !history.create || filePath !== null || finalFilePath !== null,
         } satisfies SummarizationEvent,
-        _summarizationSessionId: getSessionId(request.state),
+        _summarizationSessionId: sessionId,
       },
     });
   }
 
   return createMiddleware({
     name: "SummarizationMiddleware",
+    tracePolicy: { processInputs: omitPayload },
     stateSchema: SummarizationStateSchema,
 
     async wrapModelCall(request, handler) {

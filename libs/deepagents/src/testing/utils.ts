@@ -56,7 +56,7 @@ export function assertAllDeepAgentQualities(agent: {
 /**
  * Constants
  */
-export const SAMPLE_MODEL = "claude-sonnet-4-5-20250929";
+export const SAMPLE_MODEL = "claude-sonnet-4-6";
 export const SAMPLE_MODEL_WITH_STRUCTURED_RESPONSE = "claude-opus-4-6";
 
 /**
@@ -270,17 +270,4 @@ export function extractToolsFromAgent(agent: {
   return Object.fromEntries(
     (toolsNode.tools ?? []).map((tool) => [tool.name, tool]),
   );
-}
-
-export async function collectWithTimeout<T>(
-  iterable: AsyncIterable<T>,
-  timeoutMs = 5_000,
-): Promise<T[]> {
-  const items: T[] = [];
-  const timeout = AbortSignal.timeout(timeoutMs);
-  for await (const item of iterable) {
-    items.push(item);
-    if (timeout.aborted) break;
-  }
-  return items;
 }

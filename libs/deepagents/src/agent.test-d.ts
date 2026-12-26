@@ -13,6 +13,8 @@ import { describe, it, expectTypeOf } from "vitest";
 import {
   createAgent,
   createMiddleware,
+  type ReactAgent,
+  type DefaultAgentTypeConfig,
   InferAgentMiddleware,
   SystemMessage,
   toolStrategy,
@@ -22,8 +24,11 @@ import {
 import { StateSchema } from "@langchain/langgraph";
 import { z } from "zod/v4";
 import { createDeepAgent } from "./agent.js";
+import { createSubAgent } from "./middleware/subagents.js";
 import type { SystemPromptConfig } from "./index.js";
 import type {
+  DeepAgent,
+  DefaultDeepAgentTypeConfig,
   MergedDeepAgentState,
   InferSubagentByName,
   InferDeepAgentSubagents,
@@ -448,5 +453,21 @@ describe("createDeepAgent types", () => {
 
       expectTypeOf(result).not.toHaveProperty("_skillToolsDisclosed");
     });
+  });
+
+  describe("createSubAgent", () => {
+    it("returns the default ReactAgent type", () => {
+      expectTypeOf(createSubAgent).returns.toEqualTypeOf<ReactAgent>();
+    });
+  });
+
+  it("should stay assignable to langchain's default ReactAgent", () => {
+    expectTypeOf<DeepAgent<DefaultDeepAgentTypeConfig>>().toExtend<
+      ReactAgent<DefaultAgentTypeConfig>
+    >();
+    const agent = createDeepAgent();
+    expectTypeOf<
+      (typeof agent)["~agentTypes"]["StreamTransformers"]
+    >().toEqualTypeOf<readonly []>();
   });
 });

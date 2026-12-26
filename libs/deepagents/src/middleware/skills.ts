@@ -52,6 +52,8 @@ import {
    */
   type AgentMiddleware as _AgentMiddleware,
 } from "langchain";
+import { omitPayload } from "@langchain/core/tracers/tracer_langchain";
+import type { ConfigurableModel } from "langchain/chat_models/universal";
 import {
   Command,
   Overwrite,
@@ -59,6 +61,7 @@ import {
   StateSchema,
 } from "@langchain/langgraph";
 import {
+  addNotificationMetadata,
   AIMessage,
   HumanMessage,
   SystemMessage,
@@ -73,6 +76,7 @@ import {
   type StructuredToolParams,
 } from "@langchain/core/tools";
 import { isOpenAITool } from "@langchain/core/language_models/base";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { convertToOpenAIFunction } from "@langchain/core/utils/function_calling";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { isInteropZodSchema } from "@langchain/core/utils/types";
@@ -82,13 +86,16 @@ import type {
   BackendFactory,
   BackendProtocolV2,
 } from "../backends/protocol.js";
-import { resolveBackend } from "../backends/protocol.js";
+import { isSandboxBackend, resolveBackend } from "../backends/protocol.js";
 import type { StateBackend } from "../backends/state.js";
 import type { BaseStore } from "@langchain/langgraph-checkpoint";
 import { filesValue } from "../values.js";
 import { adaptBackendProtocol } from "../backends/utils.js";
 import { ConfigurationError } from "../errors.js";
-import { DEFAULT_READ_LINE_LIMIT } from "./fs.js";
+import type { FilesystemPermission } from "../permissions/types.js";
+import { validatePermissionPaths } from "../permissions/enforce.js";
+import { readUnderPermissions } from "./fs.js";
+import { getModelProvider } from "../utils.js";
 // Security: Maximum size for SKILL.md files to prevent DoS attacks (10MB)
 export const MAX_SKILL_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -284,6 +291,40 @@ export interface SkillsMiddlewareOptions<TContext = unknown> {
    * gated.
    */
   tools?: readonly ClientTool[] | SkillToolResolver<TContext>;
+
+  /**
+   * Filesystem permission rules to apply when pinning a skill.
+   *
+   * A skill named in `pinnedSkills` is pinned only if these rules let
+   * `read_file` read its `SKILL.md`. Pass the same rules as the agent's
+   * filesystem middleware; `createDeepAgent` does this for you, including
+   * for a skills middleware passed in `middleware` without its own rules.
+   * It can't for a copy of one made with object spread, so pass the rules
+   * here when wrapping the middleware.
+   */
+  permissions?: readonly FilesystemPermission[];
+}
+
+/**
+ * Key of the hook {@link createSkillsMiddleware} sets on its middleware, which
+ * `createDeepAgent` uses to give a skills middleware passed in `middleware`
+ * the agent's permission rules.
+ *
+ * @internal
+ */
+export const SKILLS_PERMISSIONS = Symbol.for("deepagents.skills.permissions");
+
+/**
+ * The hook under {@link SKILLS_PERMISSIONS}: the middleware's own rules, and
+ * a way to build the same middleware with other rules.
+ *
+ * @internal
+ */
+export interface SkillsPermissionsHook {
+  permissions: readonly FilesystemPermission[];
+  withPermissions: (
+    permissions: readonly FilesystemPermission[],
+  ) => _AgentMiddleware;
 }
 
 /**
@@ -411,9 +452,9 @@ const SKILLS_SYSTEM_PROMPT = context`
 
   1. **Recognize when a skill applies**: Check if the user's task matches any skill's description
   2. **Read the skill's full instructions**: Use \`read_file\` on the path shown in the skill list above.
-     Pass \`limit=${DEFAULT_SKILL_READ_LINE_LIMIT}\` since the default of ${DEFAULT_READ_LINE_LIMIT} lines is too small for most skill files.
+     Read the entire file, continuing with \`offset\`/\`limit\` if the result is truncated.
   3. **Follow the skill's instructions**: SKILL.md contains step-by-step workflows, best practices, and examples
-  4. **Access supporting files**: Skills may include scripts, configs, or reference docs - use absolute paths
+  4. **Access supporting files**: Resolve relative paths in a skill's instructions against the directory containing its SKILL.md, then use the resolved paths to read helper scripts, configs, or reference docs
 
   **When to Use Skills:**
   - When the user's request matches a skill's domain (e.g., "research X" → web-research skill)
@@ -423,8 +464,8 @@ const SKILLS_SYSTEM_PROMPT = context`
   - Each SKILL.md tells you exactly what the skill does and how to use it
   - The skill list above shows the full path for each skill's SKILL.md file
 
-  **Executing Skill Scripts:**
-  Skills may contain scripts or other executable files. Always use absolute paths from the skill list.
+  **Skill Scripts:**
+  Skills may contain scripts or other executable files. {skill_script_usage}
 
   **Example Workflow:**
 
@@ -433,7 +474,7 @@ const SKILLS_SYSTEM_PROMPT = context`
   1. Check available skills above → See "web-research" skill with its full path
   2. Read the full skill file: \`read_file(file_path, limit=${DEFAULT_SKILL_READ_LINE_LIMIT})\`
   3. Follow the skill's research workflow (search → organize → synthesize)
-  4. Use any helper scripts with absolute paths
+  4. Resolve supporting file paths against the skill's directory before using them
 
   Remember: Skills are tools to make you more capable and consistent. When in doubt, check if a skill exists for the task!
 `;
@@ -831,28 +872,69 @@ async function loadSkills(
 }
 
 /**
+ * Whether `path` is a `SKILL.md` directly in one of `sources`, or in a direct
+ * subdirectory of one: the two places {@link listSkillsFromBackend} finds a
+ * skill.
+ *
+ * `skillsMetadata` can come from a run's input or another middleware, so a
+ * skill's `path` is checked before it is pinned; otherwise a pin could read
+ * any file the backend serves, outside the skill sources and the filesystem
+ * permission rules.
+ */
+function isSkillPathInSources(
+  path: string,
+  sources: readonly string[],
+): boolean {
+  return sources.some((source) => {
+    const pathSep = source.includes("\\") ? "\\" : "/";
+    const prefix =
+      source.endsWith("/") || source.endsWith("\\")
+        ? source
+        : `${source}${pathSep}`;
+    if (!path.startsWith(prefix)) return false;
+    const rest = path.slice(prefix.length);
+    if (rest === "SKILL.md") return true;
+    const suffix = `${pathSep}SKILL.md`;
+    if (!rest.endsWith(suffix)) return false;
+    const directory = rest.slice(0, -suffix.length);
+    // One path segment, and not one Windows could resolve to `.` or `..`
+    // by trimming trailing dots and spaces.
+    return !/[/\\]/.test(directory) && !/^[. ]*$/.test(directory);
+  });
+}
+
+/**
  * Return a message pinning each skill `names` refers to, in first-seen order.
  *
- * Skips a name that isn't in `skills`, and a skill whose `SKILL.md` is
+ * Skips a name that isn't in `skills`, a skill whose `path` isn't a
+ * `SKILL.md` in one of `sources`, a skill whose `SKILL.md` the permission
+ * `rules` don't let `read_file` read, and a skill whose `SKILL.md` is
  * missing, unreadable, empty, or larger than {@link MAX_SKILL_FILE_SIZE}.
  */
 async function buildPinnedSkillMessages(
   backend: AnyBackendProtocol,
   names: readonly string[],
   skills: readonly SkillMetadata[],
+  sources: readonly string[],
+  rules: readonly FilesystemPermission[],
 ): Promise<HumanMessage[]> {
   const adaptedBackend = adaptBackendProtocol(backend);
   const skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
   // Consider logging a skipped pin once we have a proper logging solution
   const skillsToPin = [...new Set(names)].flatMap((name) => {
     const skill = skillsByName.get(name);
-    return skill === undefined ? [] : [skill];
+    return skill === undefined || !isSkillPathInSources(skill.path, sources)
+      ? []
+      : [skill];
   });
-  // A backend that throws rather than returning an error is skipped too, so a
-  // failed read never fails the run and leaves the pin pending.
+  // Read as `read_file` would, so a skill the rules deny is skipped. A backend
+  // that throws rather than returning an error is skipped too, so a failed
+  // read never fails the run and leaves the pin pending.
   const contents = await Promise.all(
     skillsToPin.map((skill) =>
-      readFileFromBackend(adaptedBackend, skill.path).catch(() => null),
+      readUnderPermissions(adaptedBackend, [...rules], skill.path, (target) =>
+        readFileFromBackend(adaptedBackend, target),
+      ).catch(() => null),
     ),
   );
   return skillsToPin.flatMap((skill, i) => {
@@ -871,10 +953,9 @@ function buildPinnedSkillMessage(
   const body = content.replace(FRONTMATTER_PATTERN, "").trimEnd();
   const name = escapeXmlAttribute(skill.name);
   const path = escapeXmlAttribute(skill.path);
-  return new HumanMessage({
+  const message = new HumanMessage({
     content: `<skill name="${name}" path="${path}">\n${body}\n</skill>`,
     additional_kwargs: {
-      lc_source: "pinned_skill",
       skill: {
         name: skill.name,
         path: skill.path,
@@ -882,6 +963,7 @@ function buildPinnedSkillMessage(
       },
     },
   });
+  return addNotificationMetadata(message, { source: "pinned_skill" });
 }
 
 /** Escape `value` for a double-quoted XML attribute. */
@@ -1023,22 +1105,6 @@ export function validateModulePath(raw: unknown): string | undefined {
 
 /** Tool `extras` key (and provider field) that withholds a tool's schema until searched for. */
 const DEFER_LOADING = "defer_loading";
-
-/**
- * Model ID prefixes that accept an inline `tool_definition` mid-conversation.
- *
- * `@langchain/anthropic` sends any mid-conversation system message in place,
- * without gating on the model, so this list is the only guard.
- */
-const ANTHROPIC_INLINE_TOOL_MODELS = [
-  "claude-opus-5",
-  "claude-fable-5",
-  "claude-mythos-5",
-  "claude-opus-4-8",
-];
-
-/** Models whose Responses API accepts an `additional_tools` input item, matched with or without a `-` suffix such as a snapshot date. */
-const OPENAI_INLINE_TOOL_MODELS = ["gpt-6", "gpt-5.6"];
 
 /** Root `input_schema` keys the Anthropic API rejects, failing the whole request. */
 const ANTHROPIC_ROOT_COMBINATORS = ["oneOf", "anyOf", "allOf"] as const;
@@ -1253,7 +1319,7 @@ async function discloseSkillTools<TRequest extends ModelRequest<any, any>>(
   if (disclosed.size === 0) return { request, record: {} };
 
   const chatModel = await resolveChatModel(request.model, request.runtime);
-  if (llmType(chatModel) === "anthropic") {
+  if (chatModel && getModelProvider(chatModel) === "anthropic") {
     withholdRootCombinatorTools(disclosed);
   }
   const gatedNames = [...disclosed.keys()]
@@ -1263,7 +1329,7 @@ async function discloseSkillTools<TRequest extends ModelRequest<any, any>>(
     gatedNames.map((name) => [name, disclosed.get(name)!.includeName!]),
   );
   if (disclosed.size === 0) return { request, record };
-  const build = inlineBlockBuilder(chatModel);
+  const build = chatModel && inlineBlockBuilder(chatModel);
   if (build !== undefined) {
     return {
       request: {
@@ -1436,7 +1502,8 @@ function unwrapBinding(model: unknown): unknown {
 }
 
 /**
- * Return the concrete chat model a request will call.
+ * Return the concrete chat model a request will call, or `undefined` if it
+ * isn't a chat model.
  *
  * Resolves a `ConfigurableModel`, which a string `model` always becomes, to
  * the instance it will call with this run's `configurable`. Without
@@ -1445,34 +1512,49 @@ function unwrapBinding(model: unknown): unknown {
  * unconditionally would build one per thread.
  */
 async function resolveChatModel(
-  model: unknown,
+  model: ModelRequest["model"],
   runtime: Runtime<unknown>,
-): Promise<unknown> {
-  const current = unwrapBinding(model) as {
-    _queuedMethodOperations?: unknown;
-    _getModelInstance?: (config?: object) => Promise<unknown>;
-    _modelParams?: (config: object) => Record<string, unknown>;
-  };
-  // Duck-typed as langchain's own (unexported) `isConfigurableModel`.
-  if (
-    current?._queuedMethodOperations === undefined ||
-    typeof current._getModelInstance !== "function"
-  ) {
-    return current;
+): Promise<BaseChatModel | undefined> {
+  const current = unwrapBinding(model);
+  if (!isConfigurableModel(current)) {
+    return isBaseChatModel(current) ? current : undefined;
   }
   const configurable = runtime.configurable ?? {};
-  const overrides = current._modelParams?.({ configurable }) ?? {};
-  const instance =
+  const overrides = current._modelParams({ configurable });
+  const instance = unwrapBinding(
     Object.keys(overrides).length > 0
       ? await current._getModelInstance({ configurable })
-      : await current._getModelInstance();
-  return unwrapBinding(instance);
+      : await current._getModelInstance(),
+  );
+  return isBaseChatModel(instance) ? instance : undefined;
 }
 
-/** Return a chat model's `_llmType()`, which tells providers apart. */
-function llmType(model: unknown): string | undefined {
-  const fn = (model as { _llmType?: () => string } | null)?._llmType;
-  return typeof fn === "function" ? fn.call(model) : undefined;
+/**
+ * Duck-typed as langchain's own (unexported) `isConfigurableModel`, since an
+ * `instanceof` check fails across copies of the package.
+ */
+function isConfigurableModel(model: unknown): model is ConfigurableModel {
+  return (
+    typeof model === "object" &&
+    model !== null &&
+    "_queuedMethodOperations" in model &&
+    "_getModelInstance" in model &&
+    typeof model._getModelInstance === "function"
+  );
+}
+
+/**
+ * Duck-typed as langchain's own (unexported) `isBaseChatModel`, since an
+ * `instanceof` check fails across copies of `@langchain/core`.
+ */
+function isBaseChatModel(model: unknown): model is BaseChatModel {
+  return (
+    typeof model === "object" &&
+    model !== null &&
+    "_streamResponseChunks" in model &&
+    "_llmType" in model &&
+    typeof model._llmType === "function"
+  );
 }
 
 /** Builds the provider-native block that makes one tool callable from its position on. */
@@ -1482,36 +1564,21 @@ type BlockBuilder = (tool: StructuredToolParams) => Record<string, unknown>;
  * Return how `chatModel` is given a tool mid-conversation, or `undefined` if
  * it can't be.
  *
- * The one place that decides support, so a model-profile capability can
- * replace the allowlists later.
+ * The profile's `midConversationTools` decides whether, and the provider
+ * decides the block.
  */
-function inlineBlockBuilder(chatModel: unknown): BlockBuilder | undefined {
-  const { model: name, useResponsesApi } = chatModel as {
-    model?: unknown;
-    useResponsesApi?: unknown;
-  };
-  if (typeof name !== "string") return undefined;
-  const type = llmType(chatModel);
-  if (
-    type === "anthropic" &&
-    ANTHROPIC_INLINE_TOOL_MODELS.some((prefix) => name.startsWith(prefix))
-  ) {
-    return anthropicToolAddition;
+function inlineBlockBuilder(
+  chatModel: BaseChatModel,
+): BlockBuilder | undefined {
+  if (!chatModel.profile.midConversationTools) return undefined;
+  switch (getModelProvider(chatModel)) {
+    case "anthropic":
+      return anthropicToolAddition;
+    case "openai":
+      return openaiAdditionalTools;
+    default:
+      return undefined;
   }
-  // `_llmType()` tells `ChatOpenAI` apart from `AzureChatOpenAI`. Only an
-  // explicit `useResponsesApi`: a `ChatOpenAI` that routes to the Responses
-  // API on its own takes the fallback, which costs the cache but can't send
-  // `additional_tools` on Chat Completions.
-  if (
-    type === "openai" &&
-    useResponsesApi === true &&
-    OPENAI_INLINE_TOOL_MODELS.some(
-      (model) => name === model || name.startsWith(`${model}-`),
-    )
-  ) {
-    return openaiAdditionalTools;
-  }
-  return undefined;
 }
 
 /**
@@ -1597,7 +1664,9 @@ function openaiAdditionalTools(
  * ```
  *
  * Pins resolve against the skills loaded for the thread, so reset
- * `skillsMetadata` in the same input to pin a skill added since. See
+ * `skillsMetadata` in the same input to pin a skill added since. A pin only
+ * reads a `SKILL.md` in one of `sources`; one whose `path` is elsewhere is
+ * skipped. See
  * {@link pinnedSkillsValue}.
  *
  * ## Skill tools
@@ -1648,14 +1717,17 @@ export function createSkillsMiddleware<TContext = unknown>(
   options: SkillsMiddlewareOptions<TContext>,
 ) {
   const { backend, sources } = options;
+  const permissions = [...(options.permissions ?? [])];
+  validatePermissionPaths(permissions);
   const skillToolResolver = toSkillToolResolver(options.tools);
   // Without skill tools no model call is shown one, so the record stays empty.
   const hasSkillTools =
     typeof options.tools === "function" ||
     (Array.isArray(options.tools) && options.tools.length > 0);
 
-  return createMiddleware({
+  const middleware = createMiddleware({
     name: "SkillsMiddleware",
+    tracePolicy: { processInputs: omitPayload },
     stateSchema: SkillsStateSchema,
 
     async beforeModel(state) {
@@ -1685,6 +1757,8 @@ export function createSkillsMiddleware<TContext = unknown>(
         resolvedBackend,
         pinnedNames,
         skillsMetadata,
+        sources,
+        permissions,
       );
       return {
         ...(needsLoad && { skillsMetadata }),
@@ -1702,11 +1776,23 @@ export function createSkillsMiddleware<TContext = unknown>(
       // Format skills section
       const skillsLocations = formatSkillsLocations(sources);
       const skillsList = formatSkillsList(skillsMetadata, sources);
+      const resolvedBackend =
+        typeof backend === "function"
+          ? await resolveBackend(backend, {
+              ...request.runtime,
+              state: request.state,
+            })
+          : backend;
+      const skillScriptUsage = isSandboxBackend(resolvedBackend)
+        ? "You can read or execute scripts using their resolved paths. Only execute scripts whose paths are accessible to the shell; translate host-mapped paths when needed. Read backend-only virtual files with `read_file` instead."
+        : "Read scripts with `read_file`; this backend does not support execution.";
 
       const skillsSection = SKILLS_SYSTEM_PROMPT.replace(
-        "{skills_locations}",
-        skillsLocations,
-      ).replace("{skills_list}", skillsList);
+        "{skill_script_usage}",
+        skillScriptUsage,
+      )
+        .replace("{skills_locations}", skillsLocations)
+        .replace("{skills_list}", skillsList);
 
       // Combine with existing system message
       const newSystemMessage = request.systemMessage.concat(skillsSection);
@@ -1769,6 +1855,13 @@ export function createSkillsMiddleware<TContext = unknown>(
       return handler({ ...request, tool });
     },
   });
+  const hook: SkillsPermissionsHook = {
+    permissions,
+    withPermissions: (rules) =>
+      createSkillsMiddleware({ ...options, permissions: rules }),
+  };
+  Object.defineProperty(middleware, SKILLS_PERMISSIONS, { value: hook });
+  return middleware;
 }
 
 /**
@@ -1779,3 +1872,45 @@ export function createSkillsMiddleware<TContext = unknown>(
  * the caller having to mount the middleware by hand.
  */
 export type SkillsMiddleware = ReturnType<typeof createSkillsMiddleware>;
+
+/** Whether two lists of permission rules are the same rules, in the same order. */
+function samePermissions(
+  a: readonly FilesystemPermission[],
+  b: readonly FilesystemPermission[],
+): boolean {
+  const key = (rules: readonly FilesystemPermission[]) =>
+    JSON.stringify(
+      rules.map((rule) => [rule.operations, rule.paths, rule.mode ?? "allow"]),
+    );
+  return key(a) === key(b);
+}
+
+/**
+ * Return `middleware` pinning skills under the agent's permission `rules`.
+ *
+ * A skills middleware built without rules is rebuilt with them. One built
+ * with the same rules, or any middleware {@link createSkillsMiddleware} didn't
+ * build, is returned as is: that includes a copy made by spreading one, which
+ * keeps only the rules it was built with.
+ *
+ * @throws {ConfigurationError} If `middleware` has rules that differ from
+ *   `rules` (`SKILLS_PERMISSIONS_CONFLICT`).
+ * @internal
+ */
+export function withSkillsPermissions(
+  middleware: _AgentMiddleware,
+  rules: readonly FilesystemPermission[],
+): _AgentMiddleware {
+  const hook = (middleware as { [SKILLS_PERMISSIONS]?: SkillsPermissionsHook })[
+    SKILLS_PERMISSIONS
+  ];
+  if (hook === undefined || rules.length === 0) return middleware;
+  if (hook.permissions.length === 0) return hook.withPermissions(rules);
+  if (!samePermissions(hook.permissions, rules)) {
+    throw new ConfigurationError(
+      "SkillsMiddleware permissions conflict with the agent permissions; use the same rules or omit middleware permissions.",
+      "SKILLS_PERMISSIONS_CONFLICT",
+    );
+  }
+  return middleware;
+}

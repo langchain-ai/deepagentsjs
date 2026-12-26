@@ -3,6 +3,7 @@ import * as fs from "fs/promises";
 import * as fsSync from "fs";
 import * as path from "path";
 import * as os from "os";
+import { execFileSync } from "child_process";
 import { FilesystemBackend, toSlashRootedPath } from "./filesystem.js";
 import { getRealpath } from "./realpath.js";
 
@@ -152,6 +153,31 @@ describe("FilesystemBackend", () => {
     const traversalError = await backend.read("/../a.txt");
     expect(traversalError.error).toBeDefined();
     expect(traversalError.error).toContain("Path traversal not allowed");
+  });
+
+  it.each([
+    ["ripgrep", false],
+    ["fallback", true],
+  ])("grep ignoreCase matches any casing (%s)", async (_name, fallback) => {
+    await writeFile(path.join(tmpDir, "a.txt"), "Gmail\nGMAIL\nother");
+    const backend = new FilesystemBackend({
+      rootDir: tmpDir,
+      virtualMode: true,
+    });
+    if (fallback) {
+      vi.spyOn(
+        backend as unknown as { ripgrepSearch: () => Promise<null> },
+        "ripgrepSearch",
+      ).mockResolvedValue(null);
+    }
+
+    const exact = await backend.grep("gmail", "/");
+    const ignored = await backend.grep("gmail", "/", null, null, {
+      ignoreCase: true,
+    });
+
+    expect(exact.matches).toHaveLength(0);
+    expect(ignored.matches!.map((m) => m.line)).toEqual([1, 2]);
   });
 
   it("should overwrite existing files in virtual mode", async () => {
@@ -832,6 +858,53 @@ describe("FilesystemBackend", () => {
       expect(result.data!.content).toBeInstanceOf(Uint8Array);
       expect(result.data!.content).toEqual(new Uint8Array(pngHeader));
     });
+  });
+
+  describe("downloadFiles", () => {
+    it("should return the bytes of a regular file", async () => {
+      const filePath = path.join(tmpDir, "data.bin");
+      await fs.writeFile(filePath, Buffer.from([0x00, 0x01, 0xff]));
+
+      const backend = new FilesystemBackend({ rootDir: tmpDir });
+
+      const [result] = await backend.downloadFiles([filePath]);
+      expect(result.error).toBeNull();
+      expect(Buffer.from(result.content!)).toEqual(
+        Buffer.from([0x00, 0x01, 0xff]),
+      );
+    });
+
+    it("should report is_directory for a directory", async () => {
+      const dirPath = path.join(tmpDir, "subdir");
+      await fs.mkdir(dirPath);
+
+      const backend = new FilesystemBackend({ rootDir: tmpDir });
+
+      const [result] = await backend.downloadFiles([dirPath]);
+      expect(result).toEqual({
+        path: dirPath,
+        content: null,
+        error: "is_directory",
+      });
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "should report file_not_found for a FIFO without blocking",
+      async () => {
+        const fifoPath = path.join(tmpDir, "pipe");
+        execFileSync("mkfifo", [fifoPath]);
+
+        const backend = new FilesystemBackend({ rootDir: tmpDir });
+
+        const [result] = await backend.downloadFiles([fifoPath]);
+        expect(result).toEqual({
+          path: fifoPath,
+          content: null,
+          error: "file_not_found",
+        });
+      },
+      2000,
+    );
   });
 });
 

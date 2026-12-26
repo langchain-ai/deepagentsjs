@@ -411,7 +411,13 @@ describe("CompositeBackend", () => {
     expect(paths).toContain("/workspace/index.ts");
     expect(paths).toContain("/workspace/memories/note.md");
     expect(outsideSpy).not.toHaveBeenCalled();
-    expect(insideSpy).toHaveBeenCalledWith("index", "/", "**/*", null);
+    expect(insideSpy).toHaveBeenCalledWith(
+      "index",
+      "/",
+      "**/*",
+      null,
+      undefined,
+    );
   });
 
   it("glob should only fan out to routed backends mounted under the search path", async () => {
@@ -1225,13 +1231,50 @@ describe("CompositeBackend", () => {
       const result = await composite.grep("hit", "/", null, 5);
 
       // Default fills 4 of the 5 budget; the route gets the remaining 1.
-      expect(defaultBackend.grep).toHaveBeenCalledWith("hit", "/", null, 5);
-      expect(routedBackend.grep).toHaveBeenCalledWith("hit", "/", null, 1);
+      expect(defaultBackend.grep).toHaveBeenCalledWith(
+        "hit",
+        "/",
+        null,
+        5,
+        undefined,
+      );
+      expect(routedBackend.grep).toHaveBeenCalledWith(
+        "hit",
+        "/",
+        null,
+        1,
+        undefined,
+      );
       expect(result.matches).toHaveLength(5);
       expect(result.truncated).toBe(true);
       expect(result.matches!.some((m) => m.path === "/memories/r0.txt")).toBe(
         true,
       );
+    });
+
+    it("forwards ignoreCase only to backends that support it", async () => {
+      const defaultBackend = makeGrepBackend([]);
+      const routedBackend = {
+        ...makeGrepBackend([]),
+        supportsGrepIgnoreCase: true,
+      };
+      const composite = new CompositeBackend(defaultBackend, {
+        "/memories/": routedBackend,
+      });
+
+      await composite.grep("hit", "/", null, null, { ignoreCase: true });
+
+      expect(composite.supportsGrepIgnoreCase).toBe(true);
+      expect(defaultBackend.grep).toHaveBeenCalledWith(
+        "hit",
+        "/",
+        null,
+        null,
+        undefined,
+      );
+      expect(routedBackend.grep).toHaveBeenCalledWith("hit", "/", null, null, {
+        ignoreCase: true,
+      });
     });
 
     it("short-circuits remaining routes once the budget is exhausted", async () => {
