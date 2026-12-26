@@ -15,6 +15,7 @@ import os from "node:os";
 import { DaytonaSandbox } from "./index.js";
 
 const TEST_TIMEOUT = 120_000; // 2 minutes
+const TYPESCRIPT_TEST_IMAGE = "node:24.22.1-bookworm-slim";
 
 /**
  * Identify sandboxes created by this test execution. GitHub run ID and attempt
@@ -61,6 +62,7 @@ describe("DaytonaSandbox Provider-Specific Tests", () => {
     sandbox = await withRetry(() =>
       DaytonaSandbox.create({
         language: "typescript",
+        image: TYPESCRIPT_TEST_IMAGE,
         autoStopInterval: 5,
         autoDeleteInterval: 15,
         labels: CI_LABELS,
@@ -121,13 +123,14 @@ const add = (a: number, b: number): number => a + b;
 console.log(\`2 + 3 = \${add(2, 3)}\`);
 `;
 
-      // Write TypeScript file
-      await sandbox.uploadFiles([["script.ts", encoder.encode(tsCode)]]);
+      const [upload] = await sandbox.uploadFiles([
+        ["script.ts", encoder.encode(tsCode)],
+      ]);
+      expect(upload.error, "Uploading script.ts").toBeNull();
 
-      // Execute with npx tsx
-      const result = await sandbox.execute("npx tsx script.ts");
+      const result = await sandbox.execute("node script.ts");
 
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode, result.output).toBe(0);
       expect(result.output).toContain("Hello, TypeScript!");
       expect(result.output).toContain("2 + 3 = 5");
     },
@@ -155,6 +158,7 @@ console.log(\`User: \${user.name}, Age: \${user.age}\`);
     sandbox = await withRetry(() =>
       DaytonaSandbox.create({
         language: "typescript",
+        image: TYPESCRIPT_TEST_IMAGE,
         autoStopInterval: 5,
         autoDeleteInterval: 15,
         labels: { ...CI_LABELS, purpose: "integration-test-typescript" },
@@ -178,9 +182,8 @@ console.log(\`User: \${user.name}, Age: \${user.age}\`);
     async () => {
       expect(sandbox.isRunning).toBe(true);
 
-      // Execute the TypeScript file
-      const result = await sandbox.execute("npx tsx main.ts");
-      expect(result.exitCode).toBe(0);
+      const result = await sandbox.execute("node main.ts");
+      expect(result.exitCode, result.output).toBe(0);
       expect(result.output).toContain("Hello from initialFiles!");
       expect(result.output).toContain("User: Alice, Age: 30");
     },
