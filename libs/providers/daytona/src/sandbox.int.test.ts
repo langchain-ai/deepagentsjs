@@ -127,7 +127,7 @@ console.log(\`2 + 3 = \${add(2, 3)}\`);
       // Execute with npx tsx
       const result = await sandbox.execute("npx tsx script.ts");
 
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode, result.output).toBe(0);
       expect(result.output).toContain("Hello, TypeScript!");
       expect(result.output).toContain("2 + 3 = 5");
     },
@@ -180,7 +180,7 @@ console.log(\`User: \${user.name}, Age: \${user.age}\`);
 
       // Execute the TypeScript file
       const result = await sandbox.execute("npx tsx main.ts");
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode, result.output).toBe(0);
       expect(result.output).toContain("Hello from initialFiles!");
       expect(result.output).toContain("User: Alice, Age: 30");
     },
