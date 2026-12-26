@@ -8,6 +8,8 @@
  * @see https://github.com/agentclientprotocol/typescript-sdk
  */
 
+import path from "node:path";
+
 import {
   AgentSideConnection,
   ndJsonStream,
@@ -56,6 +58,62 @@ import {
   formatToolCallTitle,
   extractToolCallLocations,
 } from "./adapter.js";
+
+const PATH_SCOPED_TOOLS = new Set([
+  "read_file",
+  "write_file",
+  "edit_file",
+  "delete_file",
+  "ls",
+]);
+
+function canonicalizePermissionValue(
+  value: unknown,
+  seen = new WeakSet<object>(),
+): unknown {
+  if (value === null || typeof value !== "object") {
+    return typeof value === "bigint" ? `${value}n` : value;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizePermissionValue(item, seen));
+  }
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    sorted[key] = canonicalizePermissionValue(
+      (value as Record<string, unknown>)[key],
+      seen,
+    );
+  }
+  return sorted;
+}
+
+function getPermissionDecisionKey(toolCall: ToolCallInfo): string {
+  const args = toolCall.args ?? {};
+  if (PATH_SCOPED_TOOLS.has(toolCall.name)) {
+    const rawPath =
+      typeof args.file_path === "string" && args.file_path.length > 0
+        ? args.file_path
+        : typeof args.path === "string" && args.path.length > 0
+          ? args.path
+          : undefined;
+    if (rawPath !== undefined) {
+      return JSON.stringify([
+        toolCall.name,
+        "path",
+        path.posix.normalize(rawPath.replace(/\\/g, "/")),
+      ]);
+    }
+  }
+  return JSON.stringify([
+    toolCall.name,
+    "args",
+    canonicalizePermissionValue(args),
+  ]);
+}
 
 // Type definitions for ACP requests/responses (SDK uses generic types)
 type InitializeRequest = Record<string, unknown>;
@@ -1155,7 +1213,8 @@ export class DeepAgentsServer {
       session.permissionDecisions = new Map();
     }
 
-    const cached = session.permissionDecisions.get(toolCall.name);
+    const decisionKey = getPermissionDecisionKey(toolCall);
+    const cached = session.permissionDecisions.get(decisionKey);
     if (cached === "allow_always") return "allow";
     if (cached === "reject_always") return "reject";
 
@@ -1202,11 +1261,11 @@ export class DeepAgentsServer {
 
       const optionId = outcome.optionId;
       if (optionId === "allow-always") {
-        session.permissionDecisions.set(toolCall.name, "allow_always");
+        session.permissionDecisions.set(decisionKey, "allow_always");
         return "allow";
       }
       if (optionId === "reject-always") {
-        session.permissionDecisions.set(toolCall.name, "reject_always");
+        session.permissionDecisions.set(decisionKey, "reject_always");
         return "reject";
       }
       if (optionId === "allow-once") {
@@ -1253,6 +1312,7 @@ export class DeepAgentsServer {
       case "clear": {
         session.messages = [];
         session.threadId = crypto.randomUUID();
+        session.permissionDecisions?.clear();
         this.log("Slash command clear:", session.id);
         await this.sendMessageChunk(session.id, conn, "agent", [
           {
