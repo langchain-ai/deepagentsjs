@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { StoreBackend } from "./store.js";
 import type { BackendRuntime } from "./protocol.js";
-import { InMemoryStore } from "@langchain/langgraph-checkpoint";
+import {
+  AsyncBatchedStore,
+  InMemoryStore,
+} from "@langchain/langgraph-checkpoint";
 import {
   getConfig,
   getCurrentTaskInput,
@@ -294,7 +297,7 @@ describe("StoreBackend", () => {
     expect(readRes.content).toBe("");
   });
 
-  it("should delete a subtree in one batch while preserving siblings", async () => {
+  it("should delete a subtree key by key while preserving siblings", async () => {
     const { runtime, store } = makeConfig();
     const backend = new StoreBackend(runtime);
 
@@ -302,20 +305,42 @@ describe("StoreBackend", () => {
     await backend.write("/work/sub/b.txt", "b");
     await backend.write("/keep.txt", "keep");
 
-    const batch = vi.spyOn(store, "batch");
-    batch.mockClear();
+    const del = vi.spyOn(store, "delete");
     const result = await backend.delete("/work");
 
     expect(result).toEqual({ path: "/work", filesUpdate: null });
-    expect(batch).toHaveBeenLastCalledWith([
-      { namespace: ["filesystem"], key: "/work/a.txt", value: null },
-      { namespace: ["filesystem"], key: "/work/sub/b.txt", value: null },
-    ]);
+    expect(del).toHaveBeenCalledTimes(2);
+    expect(del).toHaveBeenCalledWith(["filesystem"], "/work/a.txt");
+    expect(del).toHaveBeenCalledWith(["filesystem"], "/work/sub/b.txt");
     expect((await backend.read("/work/a.txt")).error).toContain("not found");
     expect((await backend.read("/work/sub/b.txt")).error).toContain(
       "not found",
     );
     expect((await backend.read("/keep.txt")).error).toBeUndefined();
+  });
+
+  it("should delete through the in-run AsyncBatchedStore, which has no batch", async () => {
+    const raw = new InMemoryStore();
+    const store = new AsyncBatchedStore(raw);
+    store.start();
+    try {
+      const backend = new StoreBackend({
+        state: { files: {}, messages: [] },
+        store,
+      } as unknown as BackendRuntime);
+      await backend.write("/work/a.txt", "a");
+      await backend.write("/work/sub/b.txt", "b");
+      await backend.write("/keep.txt", "keep");
+
+      const result = await backend.delete("/work");
+
+      expect(result).toEqual({ path: "/work", filesUpdate: null });
+      expect(await raw.get(["filesystem"], "/work/a.txt")).toBeNull();
+      expect(await raw.get(["filesystem"], "/work/sub/b.txt")).toBeNull();
+      expect(await raw.get(["filesystem"], "/keep.txt")).not.toBeNull();
+    } finally {
+      await store.stop();
+    }
   });
 
   it("should delete files by exact store key", async () => {
