@@ -1486,6 +1486,41 @@ describe("createFilesystemMiddleware", () => {
       expect(shown).toBeLessThan(2000);
     });
 
+    it("read_file keeps a midline truncation off a surrogate pair", async () => {
+      const backend = createMockBackend();
+      backend.read = vi.fn().mockResolvedValue({
+        content: "😀".repeat(500),
+        mimeType: "text/plain",
+        totalLines: 1,
+        startLine: 1,
+        endLine: 1,
+      });
+      const middleware = createFilesystemMiddleware({
+        backend,
+        toolTokenLimitBeforeEvict: 100,
+      });
+      const readFileTool = middleware.tools!.find(
+        (tool) => tool.name === "read_file",
+      );
+
+      const result = await readFileTool!.invoke({ file_path: "/emoji.txt" });
+      const text = (result as any)[0].text as string;
+      const [notice, header, ...rows] = text.split("\n");
+
+      expect(notice).toContain("Output was truncated due to size limits");
+      const match = header.match(
+        /^@@ lines 1-1 of 1 \| truncated mid-line \| (\d+) of 1000 chars @@$/,
+      );
+      expect(match).not.toBeNull();
+      // The budget lands one unit into a surrogate pair; show one less unit
+      // rather than leave an unpaired high surrogate in the result.
+      expect(Number(match![1])).toBe(12);
+      const body = rows.join("\n");
+      expect(body).toBe("😀".repeat(6));
+      const lastUnit = body.charCodeAt(body.length - 1);
+      expect(lastUnit >= 0xdc00 && lastUnit <= 0xdfff).toBe(true);
+    });
+
     it("read_file discloses when a negative offset was clamped to the start of the file", async () => {
       const backend = new StateBackend({
         state: {
