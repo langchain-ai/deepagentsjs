@@ -2232,7 +2232,16 @@ function createExecuteTool(
         parts.push("\n[Output was truncated due to size limits]");
       }
 
-      return parts.join("");
+      // Keep status "success" even for non-zero exits (e.g. grep finding no
+      // matches is not a tool error), but expose the exit code structurally
+      // in the artifact so UIs/middleware don't have to parse the text.
+      return new ToolMessage({
+        content: parts.join(""),
+        tool_call_id: runtime.toolCall?.id as string,
+        name: "execute",
+        status: "success",
+        artifact: { exitCode: result.exitCode },
+      });
     },
     {
       name: "execute",

@@ -428,6 +428,47 @@ describe("createFilesystemMiddleware", () => {
     });
   });
 
+  describe("execute tool exit code artifact", () => {
+    async function invokeExecute(exitCode: number | null) {
+      const backend = createMockSandboxBackend();
+      (backend as any).execute = vi.fn().mockResolvedValue({
+        output: "boom",
+        exitCode,
+        truncated: false,
+      });
+      const middleware = createFilesystemMiddleware({ backend });
+      const executeTool = (middleware.tools ?? []).find(
+        (tool) => tool.name === "execute",
+      );
+      return executeTool!.invoke({
+        id: "1",
+        name: "execute",
+        type: "tool_call",
+        args: { command: "false" },
+      } as any) as Promise<ToolMessage>;
+    }
+
+    it("exposes a non-zero exit code in the artifact", async () => {
+      const message = await invokeExecute(1);
+      expect(ToolMessage.isInstance(message)).toBe(true);
+      expect(message.status).toBe("success");
+      expect(message.artifact).toEqual({ exitCode: 1 });
+      expect(message.content).toContain("[Command failed with exit code 1]");
+    });
+
+    it("exposes a zero exit code in the artifact", async () => {
+      const message = await invokeExecute(0);
+      expect(message.artifact).toEqual({ exitCode: 0 });
+      expect(message.content).toContain("[Command succeeded with exit code 0]");
+    });
+
+    it("exposes a null exit code in the artifact", async () => {
+      const message = await invokeExecute(null);
+      expect(message.artifact).toEqual({ exitCode: null });
+      expect(message.content).toBe("boom");
+    });
+  });
+
   describe("wrapModelCall", () => {
     it("should not add redundant filesystem guidance by default", async () => {
       const middleware = createFilesystemMiddleware({
