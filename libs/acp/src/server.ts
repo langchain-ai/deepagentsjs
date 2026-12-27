@@ -112,6 +112,27 @@ const DEFAULT_COMMANDS = [
   },
 ];
 
+const PLAN_MODE_ALLOWED_KINDS = new Set(["read", "search", "think", "fetch"]);
+const ASK_MODE_ALLOWED_KINDS = new Set(["read", "search", "fetch"]);
+
+/**
+ * Check whether a tool is permitted under the session's active ACP mode.
+ * `plan` and `ask` modes enforce a fail-closed read-only boundary so file
+ * mutations, shell execution, and opaque subagent delegations cannot run.
+ */
+export function isToolAllowedInMode(
+  mode: string | undefined,
+  toolName: string,
+): boolean {
+  if (mode === "plan") {
+    return PLAN_MODE_ALLOWED_KINDS.has(getToolCallKind(toolName));
+  }
+  if (mode === "ask") {
+    return ASK_MODE_ALLOWED_KINDS.has(getToolCallKind(toolName));
+  }
+  return true;
+}
+
 /**
  * The `ToolMessage` for `callId` in a tool result, which may be the message
  * itself or a `Command` whose update carries it.
@@ -990,6 +1011,25 @@ export class DeepAgentsServer {
           status: "pending",
         });
 
+        if (!isToolAllowedInMode(prompt.session.mode, name)) {
+          const reason = `Tool "${name}" is not allowed in ${prompt.session.mode} mode (read-only).`;
+          this.log("Tool call refused by session mode:", {
+            sessionId: prompt.session.id,
+            mode: prompt.session.mode,
+            toolId: callId,
+            tool: name,
+          });
+          toolCall.status = "failed";
+          toolCall.result = reason;
+          await this.sendToolCallUpdate(
+            prompt.session.id,
+            prompt.conn,
+            toolCall,
+          );
+          prompt.activeToolCalls.delete(callId);
+          return refuse(reason);
+        }
+
         // End the turn on anything but an allow before the next queued call
         // is considered, so it is not put to the user.
         const decision = await this.queuePermission(prompt, async () => {
@@ -1151,6 +1191,10 @@ export class DeepAgentsServer {
     conn: AgentSideConnection,
     toolCall: ToolCallInfo,
   ): Promise<"allow" | "reject" | "cancelled"> {
+    if (!isToolAllowedInMode(session.mode, toolCall.name)) {
+      return "reject";
+    }
+
     if (!session.permissionDecisions) {
       session.permissionDecisions = new Map();
     }
