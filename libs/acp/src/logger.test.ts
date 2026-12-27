@@ -53,6 +53,74 @@ describe("Logger", () => {
       expect(logger.hasFileLogging()).toBe(true);
       expect(fs.existsSync(path.dirname(nestedPath))).toBe(true);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "should refuse to follow a symlink at the log file path",
+      () => {
+        const outsideDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), "deepagents-outside-"),
+        );
+        const outsideTarget = path.join(outsideDir, "victim.txt");
+        fs.writeFileSync(outsideTarget, "untouched\n", "utf8");
+        const symlinkLog = path.join(tempDir, "evil.log");
+        fs.symlinkSync(outsideTarget, symlinkLog);
+
+        const consoleSpy = vi
+          .spyOn(console, "error")
+          .mockImplementation(() => {});
+        try {
+          const logger = new Logger({ logFile: symlinkLog });
+          logger.log("should not escape");
+          expect(logger.hasFileLogging()).toBe(false);
+          expect(fs.readFileSync(outsideTarget, "utf8")).toBe("untouched\n");
+        } finally {
+          consoleSpy.mockRestore();
+          fs.rmSync(outsideDir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "should refuse a relative log path traversing a workspace symlink outside cwd",
+      () => {
+        const outsideDir = fs.mkdtempSync(
+          path.join(os.tmpdir(), "deepagents-outside-dir-"),
+        );
+        const outsideTarget = path.join(outsideDir, "escaped.log");
+        fs.writeFileSync(outsideTarget, "original\n", "utf8");
+        const linkedSubdir = path.join(tempDir, "linked-logs");
+        fs.symlinkSync(outsideDir, linkedSubdir);
+
+        const prevCwd = process.cwd();
+        const consoleSpy = vi
+          .spyOn(console, "error")
+          .mockImplementation(() => {});
+        try {
+          process.chdir(tempDir);
+          const logger = new Logger({
+            logFile: path.join("linked-logs", "escaped.log"),
+          });
+          logger.log("should not leak");
+          expect(logger.hasFileLogging()).toBe(false);
+          expect(fs.readFileSync(outsideTarget, "utf8")).toBe("original\n");
+        } finally {
+          process.chdir(prevCwd);
+          consoleSpy.mockRestore();
+          fs.rmSync(outsideDir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "should create new log files with owner-only 0600 permissions",
+      async () => {
+        const logger = new Logger({ logFile: logFilePath });
+        logger.log("private log line");
+        await logger.close();
+        const mode = fs.statSync(logFilePath).mode & 0o777;
+        expect(mode).toBe(0o600);
+      },
+    );
   });
 
   describe("logging methods", () => {
