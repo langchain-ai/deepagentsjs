@@ -22,6 +22,7 @@ import { isDeltaSnapshot } from "@langchain/langgraph-checkpoint";
 import { z } from "zod/v4";
 import { z as z3 } from "zod/v3";
 import { createDeepAgent } from "./agent.js";
+import { createMessageTimestampMiddleware } from "./index.js";
 import type { FileData } from "./backends/protocol.js";
 import { deepAgentStateSchema } from "./values.js";
 
@@ -132,9 +133,7 @@ describe("Messages channel", () => {
     const result = await agent.invoke(go, config);
 
     expect(result.messages).toHaveLength(62);
-    // 50th messages update is at 49 messages because MessageTimestampMiddleware
-    // performs one in-place upsert to stamp the initial HumanMessage.
-    expect(await copyLengths(checkpointer, config)).toEqual([49]);
+    expect(await copyLengths(checkpointer, config)).toEqual([50]);
   });
 
   it("reloads the same messages as MessagesValue, with stable ids and parallel tool results in call order", async () => {
@@ -189,6 +188,7 @@ describe("Messages channel", () => {
         .respond(new AIMessage("done again")),
       tools: [noop],
       checkpointer,
+      middleware: [createMessageTimestampMiddleware()],
     });
     const callerTime = "2026-12-29T10:59:00-08:00";
     const first = await agent.invoke(
@@ -362,7 +362,7 @@ describe("Messages channel", () => {
       const result = (await agent.invoke(go, config)) as { author?: string };
 
       expect(result.author).toBe("me");
-      expect(await copyLengths(checkpointer, config)).toEqual([49]);
+      expect(await copyLengths(checkpointer, config)).toEqual([50]);
     }
   });
 

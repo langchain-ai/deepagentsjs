@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   AIMessage,
   AIMessageChunk,
@@ -8,7 +8,6 @@ import {
   type BaseMessage,
 } from "@langchain/core/messages";
 import { fakeModel } from "@langchain/core/testing";
-import { FakeListChatModel } from "@langchain/core/utils/testing";
 import {
   Command,
   isCommand,
@@ -634,7 +633,7 @@ describe("createMessageTimestampMiddleware", () => {
       const agent = createDeepAgent({
         model: baseModel,
         tools: [echo],
-        middleware: [observerMiddleware],
+        middleware: [createMessageTimestampMiddleware(), observerMiddleware],
       });
 
       const result = await agent.invoke({
@@ -670,78 +669,65 @@ describe("createMessageTimestampMiddleware", () => {
       );
     });
 
-    it("runs MessageTimestampMiddleware before custom and prompt-caching middleware on main and subagent stacks", async () => {
-      const anthropicModel = new FakeListChatModel({ responses: ["ok"] });
-      vi.spyOn(anthropicModel, "getName").mockReturnValue("ChatAnthropic");
-
-      const agent = createDeepAgent({
-        model: anthropicModel,
-        subagents: [
-          {
-            name: "worker",
-            description: "Worker subagent",
-            systemPrompt: "Work.",
+    it.each([false, true])(
+      "leaves the main agent unchanged when the subagent opts in: %s",
+      async (optIn) => {
+        const subagentPrompts: BaseMessage[][] = [];
+        const subagentObserver = createMiddleware({
+          name: "SubagentPromptObserver",
+          wrapModelCall: (request, handler) => {
+            subagentPrompts.push(request.messages);
+            return handler(request);
           },
-        ],
-      });
+        });
+        const parentModel = fakeModel()
+          .respondWithTools([
+            {
+              id: "delegate-1",
+              name: "task",
+              args: { description: "Check clock", subagent_type: "worker" },
+            },
+          ])
+          .respond(new AIMessage("Parent finished"));
 
-      const graphNodes = (
-        agent as unknown as {
-          graph?: {
-            nodes?: Record<string, { bound?: Record<string, unknown> }>;
-          };
+        const parent = createDeepAgent({
+          model: parentModel,
+          subagents: [
+            {
+              name: "worker",
+              description: "Worker subagent",
+              systemPrompt: "Work.",
+              model: fakeModel().respond(new AIMessage("Worker finished")),
+              middleware: [
+                ...(optIn ? [createMessageTimestampMiddleware()] : []),
+                subagentObserver,
+              ],
+            },
+          ],
+        });
+
+        const parentResult = await parent.invoke({
+          messages: [new HumanMessage({ content: "Delegate", id: "p-1" })],
+        });
+
+        expect(parentResult.messages.at(-1)?.content).toBe("Parent finished");
+        for (const message of parentResult.messages) {
+          expect(getMessageTimestamp(message)).toBeUndefined();
         }
-      ).graph?.nodes;
-
-      expect(graphNodes).toBeDefined();
-      const nodeNames = Object.keys(graphNodes ?? {});
-      expect(nodeNames).toContain("MessageTimestampMiddleware.before_model");
-      expect(nodeNames).toContain("patchToolCallsMiddleware.before_agent");
-
-      // Verify end-to-end subagent stack includes MessageTimestampMiddleware before custom/cache middleware
-      const subagentPrompts: BaseMessage[][] = [];
-      const subagentObserver = createMiddleware({
-        name: "SubagentPromptObserver",
-        wrapModelCall: (request, handler) => {
-          subagentPrompts.push(request.messages);
-          return handler(request);
-        },
-      });
-      const parentModel = fakeModel()
-        .respondWithTools([
-          {
-            id: "delegate-1",
-            name: "task",
-            args: { description: "Check clock", subagent_type: "worker" },
-          },
-        ])
-        .respond(new AIMessage("Parent finished"));
-
-      const parent = createDeepAgent({
-        model: parentModel,
-        subagents: [
-          {
-            name: "worker",
-            description: "Worker subagent",
-            systemPrompt: "Work.",
-            model: fakeModel().respond(new AIMessage("Worker finished")),
-            middleware: [subagentObserver],
-          },
-        ],
-      });
-
-      const parentResult = await parent.invoke({
-        messages: [new HumanMessage({ content: "Delegate", id: "p-1" })],
-      });
-
-      expect(parentResult.messages.at(-1)?.content).toBe("Parent finished");
-      expect(subagentPrompts.length).toBeGreaterThanOrEqual(1);
-      const subagentHuman = subagentPrompts[0].find(HumanMessage.isInstance);
-      expect(typeof subagentHuman?.content).toBe("string");
-      expect(subagentHuman?.content as string).toMatch(
-        /^<turn_context timestamp="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z" day="(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)" \/>\nCheck clock$/,
-      );
-    });
+        expect(parentResult.messages[0].content).toBe("Delegate");
+        expect(subagentPrompts.length).toBeGreaterThanOrEqual(1);
+        const subagentHuman = subagentPrompts[0].find(HumanMessage.isInstance);
+        if (optIn) {
+          expect(subagentHuman?.content).toMatch(
+            /^<turn_context timestamp="[^"]+" day="[^"]+" \/>\nCheck clock$/,
+          );
+          expect(getMessageTimestamp(subagentHuman!)).toBeDefined();
+        } else {
+          expect(subagentHuman?.content).toBe("Check clock");
+          expect(getMessageTimestamp(subagentHuman!)).toBeUndefined();
+        }
+      },
+    );
 
     it("stamps later beforeModel HumanMessage injections on call 1 with stable timestamps across calls and skips synthetic injections", async () => {
       const clock = makeSequentialClock([
@@ -766,7 +752,6 @@ describe("createMessageTimestampMiddleware", () => {
         ])
         .respond(new AIMessage("Done after injection"));
 
-      // Custom middleware runs AFTER MessageTimestampMiddleware in createDeepAgent.
       const lateInjector = createMiddleware({
         name: "LateInjectorMiddleware",
         beforeModel: () => {

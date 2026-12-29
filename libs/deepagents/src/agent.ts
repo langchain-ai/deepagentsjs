@@ -17,7 +17,6 @@ import {
   createFilesystemMiddleware,
   createSubAgentMiddleware,
   createPatchToolCallsMiddleware,
-  createMessageTimestampMiddleware,
   createSummarizationMiddleware,
   createMemoryMiddleware,
   createSkillsMiddleware,
@@ -325,8 +324,6 @@ export function createDeepAgent<
       createSummarizationMiddleware({ backend }),
       // Patches tool calls to ensure compatibility across different model providers.
       createPatchToolCallsMiddleware(),
-      // Stamps UTC timestamps on messages and injects turn context tags before prompt caching.
-      createMessageTimestampMiddleware(),
     ];
   };
 
@@ -527,8 +524,6 @@ export function createDeepAgent<
     createSummarizationMiddleware({ backend }),
     // Patches tool calls to ensure compatibility across different model providers.
     createPatchToolCallsMiddleware(),
-    // Stamps UTC timestamps on messages and injects turn context tags before prompt caching.
-    createMessageTimestampMiddleware(),
   ] as const;
 
   const [
@@ -536,7 +531,6 @@ export function createDeepAgent<
     subagentMiddleware,
     summarizationMiddleware,
     patchToolCallsMiddleware,
-    messageTimestampMiddleware,
   ] = builtInMiddleware;
 
   // Runtime middleware array: combine core middleware, custom overrides, and tail middleware.
@@ -547,7 +541,6 @@ export function createDeepAgent<
     subagentMiddleware,
     summarizationMiddleware,
     patchToolCallsMiddleware,
-    messageTimestampMiddleware,
     // Optional async subagent bridge.
     ...(asyncSubAgents.length > 0
       ? [createAsyncSubAgentMiddleware({ asyncSubAgents })]
