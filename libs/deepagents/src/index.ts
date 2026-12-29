@@ -100,6 +100,11 @@ export {
   scrubUnsupportedMultimodalContent,
   multimodalBlockSupported,
   MULTIMODAL_BLOCK_TYPES,
+  // Message timestamp middleware
+  createMessageTimestampMiddleware,
+  formatTurnContextTag,
+  getMessageTimestamp,
+  type MessageTimestampMiddlewareOptions,
   // Other middleware types
   type FilesystemMiddlewareOptions,
   type FsToolName,

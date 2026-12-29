@@ -39,6 +39,7 @@ const LIFECYCLE_NAMES = [
   "patchToolCallsMiddleware.before_agent",
   "MemoryMiddleware.before_agent",
   "SkillsMiddleware.before_model",
+  "MessageTimestampMiddleware.before_model",
 ];
 
 describe("middleware trace inputs", () => {
