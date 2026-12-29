@@ -48,7 +48,6 @@ import {
   offloadToolResult,
   withoutBlobRefs,
 } from "./blobOffload.js";
-import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 import {
   sanitizeToolCallId,
   EMPTY_CONTENT_WARNING,
@@ -601,15 +600,12 @@ function buildTruncatedHumanMessage(
     filePath,
   ).replace("{content_sample}", contentSample);
   const evictedContent = buildEvictedContent(message, replacementText);
-  return applyMessageTimestamp(
-    new HumanMessage({
-      content: evictedContent,
-      id: message.id,
-      additional_kwargs: { ...message.additional_kwargs },
-      response_metadata: { ...message.response_metadata },
-    }),
-    getMessageTimestamp(message),
-  );
+  return new HumanMessage({
+    content: evictedContent,
+    id: message.id,
+    additional_kwargs: { ...message.additional_kwargs },
+    response_metadata: { ...message.response_metadata },
+  });
 }
 
 /**
@@ -2470,20 +2466,17 @@ function replaceRejectedFileContent(
       return message;
     }
     changed = true;
-    return applyMessageTimestamp(
-      new ToolMessage({
-        content: REJECTED_FILE_CONTENT_TEXT,
-        tool_call_id: message.tool_call_id,
-        name: message.name,
-        id: message.id,
-        artifact: message.artifact,
-        status: message.status,
-        metadata: message.metadata,
-        additional_kwargs: message.additional_kwargs,
-        response_metadata: message.response_metadata,
-      }),
-      getMessageTimestamp(message),
-    );
+    return new ToolMessage({
+      content: REJECTED_FILE_CONTENT_TEXT,
+      tool_call_id: message.tool_call_id,
+      name: message.name,
+      id: message.id,
+      artifact: message.artifact,
+      status: message.status,
+      metadata: message.metadata,
+      additional_kwargs: message.additional_kwargs,
+      response_metadata: message.response_metadata,
+    });
   });
   return changed ? result : (messages as BaseMessage[]);
 }
@@ -2676,20 +2669,17 @@ export function createFilesystemMiddleware(
           .replace("{file_path}", evictPath)
           .replace("{content_sample}", contentSample);
 
-    const truncatedMessage = applyMessageTimestamp(
-      new ToolMessage({
-        content: buildEvictedContent(msg, replacementText, isImageBlock),
-        tool_call_id: msg.tool_call_id,
-        name: msg.name,
-        id: msg.id,
-        artifact: msg.artifact,
-        status: msg.status,
-        metadata: msg.metadata,
-        additional_kwargs: msg.additional_kwargs,
-        response_metadata: msg.response_metadata,
-      }),
-      getMessageTimestamp(msg),
-    );
+    const truncatedMessage = new ToolMessage({
+      content: buildEvictedContent(msg, replacementText, isImageBlock),
+      tool_call_id: msg.tool_call_id,
+      name: msg.name,
+      id: msg.id,
+      artifact: msg.artifact,
+      status: msg.status,
+      metadata: msg.metadata,
+      additional_kwargs: msg.additional_kwargs,
+      response_metadata: msg.response_metadata,
+    });
 
     return {
       message: truncatedMessage,
@@ -2739,18 +2729,15 @@ export function createFilesystemMiddleware(
         return undefined;
       }
 
-      const taggedMessage = applyMessageTimestamp(
-        new HumanMessage({
-          content: last.content as any,
-          id: last.id,
-          additional_kwargs: {
-            ...last.additional_kwargs,
-            lc_evicted_to: filePath,
-          },
-          response_metadata: { ...last.response_metadata },
-        }),
-        getMessageTimestamp(last),
-      );
+      const taggedMessage = new HumanMessage({
+        content: last.content as any,
+        id: last.id,
+        additional_kwargs: {
+          ...last.additional_kwargs,
+          lc_evicted_to: filePath,
+        },
+        response_metadata: { ...last.response_metadata },
+      });
 
       const result: Record<string, unknown> = {
         messages: [taggedMessage],

@@ -238,8 +238,7 @@ describe("createMessageTimestampMiddleware", () => {
         content: "hello",
         id: "h-caller",
       });
-      (callerStamped as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T10:59:00-08:00";
+      callerStamped.response_metadata.created_at = "2026-12-29T10:59:00-08:00";
 
       expect(beforeModel({ messages: [callerStamped] })).toBeUndefined();
       expect(getMessageTimestamp(callerStamped)).toBe(
@@ -282,19 +281,16 @@ describe("createMessageTimestampMiddleware", () => {
       >(mw, "wrapModelCall");
 
       const humanStr = new HumanMessage({ content: "Hello world", id: "h-1" });
-      (humanStr as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:00.123Z";
+      humanStr.response_metadata.created_at = "2026-12-29T18:59:00.123Z";
 
       const humanEmpty = new HumanMessage({ content: "", id: "h-empty" });
-      (humanEmpty as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:00Z";
+      humanEmpty.response_metadata.created_at = "2026-12-29T18:59:00Z";
 
       const humanArr = new HumanMessage({
         content: [{ type: "text", text: "Block content" }],
         id: "h-2",
       });
-      (humanArr as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T10:59:00.500-08:00";
+      humanArr.response_metadata.created_at = "2026-12-29T10:59:00.500-08:00";
 
       const humanUnstamped = new HumanMessage({
         content: "No stamp",
@@ -302,15 +298,13 @@ describe("createMessageTimestampMiddleware", () => {
       });
       const sys = new SystemMessage("System prompt");
       const prevAi = new AIMessage({ content: "Prior reply", id: "a-0" });
-      (prevAi as AIMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:30Z";
+      prevAi.response_metadata.created_at = "2026-12-29T18:59:30Z";
       const prevTool = new ToolMessage({
         content: "Tool output",
         tool_call_id: "c-1",
         id: "t-0",
       });
-      (prevTool as ToolMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:31Z";
+      prevTool.response_metadata.created_at = "2026-12-29T18:59:31Z";
 
       let seenMessages: BaseMessage[] = [];
       const response = await wrapModelCall(
@@ -381,8 +375,7 @@ describe("createMessageTimestampMiddleware", () => {
         content: [{ type: "image", mimeType: "image/png", data: "abc" }],
         additional_kwargs: { read_file_media_result: true },
       });
-      (mediaMsg as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:00Z";
+      mediaMsg.response_metadata.created_at = "2026-12-29T18:59:00Z";
 
       const mediaSourceMsg = new HumanMessage({
         content: [{ type: "image", mimeType: "image/png", data: "def" }],
@@ -433,8 +426,7 @@ describe("createMessageTimestampMiddleware", () => {
         content:
           '<turn_context timestamp="2026-12-29T18:59:00Z" day="Tuesday" />\nHi',
       });
-      (alreadyStr as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:00Z";
+      alreadyStr.response_metadata.created_at = "2026-12-29T18:59:00Z";
 
       const alreadyArr = new HumanMessage({
         content: [
@@ -445,8 +437,7 @@ describe("createMessageTimestampMiddleware", () => {
           },
         ],
       });
-      (alreadyArr as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:00Z";
+      alreadyArr.response_metadata.created_at = "2026-12-29T18:59:00Z";
 
       let seenMessages: BaseMessage[] = [];
       await wrapModelCall(
@@ -474,8 +465,7 @@ describe("createMessageTimestampMiddleware", () => {
       >(mw, "wrapModelCall");
 
       const human = new HumanMessage("Hello");
-      (human as HumanMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:59:00Z";
+      human.response_metadata.created_at = "2026-12-29T18:59:00Z";
 
       let seenMessages: BaseMessage[] = [];
       const response = await wrapModelCall(
@@ -503,15 +493,22 @@ describe("createMessageTimestampMiddleware", () => {
       >(mw, "wrapModelCall");
 
       const existing = new AIMessage("already stamped");
-      (existing as AIMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:00:00Z";
+      existing.response_metadata.created_at = "2026-12-29T18:00:00Z";
       const res1 = await wrapModelCall({ messages: [] }, async () => existing);
       expect(res1).toBe(existing);
       expect(getMessageTimestamp(res1)).toBe("2026-12-29T18:00:00Z");
 
-      const chunk = new AIMessageChunk({ content: "chunked", id: "chunk-1" });
+      const chunk = new AIMessageChunk({
+        content: "chunked",
+        id: "chunk-1",
+        response_metadata: { created_at: 1_700_000_000, model_name: "test" },
+      });
+      expect(getMessageTimestamp(chunk)).toBeUndefined();
       const res2 = await wrapModelCall({ messages: [] }, async () => chunk);
-      expect(getMessageTimestamp(res2)).toBe("2026-12-29T19:00:00.000Z");
+      expect(res2.response_metadata).toEqual({
+        created_at: "2026-12-29T19:00:00.000Z",
+        model_name: "test",
+      });
       expect(res2.id).toBe("chunk-1");
     });
   });
@@ -547,8 +544,7 @@ describe("createMessageTimestampMiddleware", () => {
         content: "already",
         tool_call_id: "call_2",
       });
-      (preStamped as ToolMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T18:00:00Z";
+      preStamped.response_metadata.created_at = "2026-12-29T18:00:00Z";
       const preserved = (await wrapToolCall(
         {},
         async () => preStamped,
@@ -570,8 +566,7 @@ describe("createMessageTimestampMiddleware", () => {
 
       const t1 = new ToolMessage({ content: "one", tool_call_id: "c1" });
       const t2 = new ToolMessage({ content: "two", tool_call_id: "c2" });
-      (t2 as ToolMessage & { timestamp?: string }).timestamp =
-        "2026-12-29T17:00:00Z";
+      t2.response_metadata.created_at = "2026-12-29T17:00:00Z";
       const cmd = new Command({
         update: {
           extra: "kept",

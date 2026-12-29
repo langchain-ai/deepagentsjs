@@ -35,10 +35,6 @@ export interface MessageTimestampMiddlewareOptions {
   clock?: () => Date;
 }
 
-type TimestampedMessage<T extends BaseMessage = BaseMessage> = T & {
-  timestamp?: string;
-};
-
 type StructuredResponsePayload = {
   structuredResponse: unknown;
   messages: BaseMessage[];
@@ -96,21 +92,12 @@ function normalizeOffset(rawOffset: string | undefined): string | null {
   return `${sign}${match[2]}:${match[3]}`;
 }
 
-/**
- * Read a non-empty `timestamp` string from a message, compatible with both
- * `@langchain/core` versions that declare `BaseMessage.timestamp` and earlier
- * versions where it may only live in `lc_kwargs`.
- */
+/** Read the runtime creation stamp, ignoring non-string provider values. */
 export function getMessageTimestamp(message: BaseMessage): string | undefined {
-  const direct = (message as TimestampedMessage).timestamp;
-  if (typeof direct === "string" && direct.length > 0) {
-    return direct;
-  }
-  const fromKwargs = message.lc_kwargs?.timestamp;
-  if (typeof fromKwargs === "string" && fromKwargs.length > 0) {
-    return fromKwargs;
-  }
-  return undefined;
+  const metadata = message.response_metadata;
+  const createdAt =
+    metadata && "created_at" in metadata ? metadata.created_at : undefined;
+  return typeof createdAt === "string" ? createdAt : undefined;
 }
 
 /**
@@ -156,26 +143,15 @@ export function formatTurnContextTag(timestamp: string): string {
   return `<turn_context timestamp="${escapeXmlAttr(timestamp)}" />`;
 }
 
-/**
- * Apply an existing or newly minted `timestamp` to a message instance and its
- * `lc_kwargs` so serialization preserves it across `@langchain/core` versions.
- */
-export function applyMessageTimestamp<T extends BaseMessage>(
-  target: T,
-  timestamp: string | undefined,
+function stampAIMessage<T extends BaseMessage>(
+  message: T,
+  timestamp: string,
 ): T {
-  if (timestamp === undefined) {
-    return target;
-  }
-  (target as TimestampedMessage).timestamp = timestamp;
-  if (
-    target.lc_kwargs != null &&
-    typeof target.lc_kwargs === "object" &&
-    !Array.isArray(target.lc_kwargs)
-  ) {
-    target.lc_kwargs.timestamp = timestamp;
-  }
-  return target;
+  message.response_metadata = {
+    ...message.response_metadata,
+    created_at: timestamp,
+  };
+  return message;
 }
 
 function isSyntheticHumanMessage(msg: HumanMessage): boolean {
@@ -212,20 +188,21 @@ function copyHumanMessage(
   msg: HumanMessage,
   overrides: { content?: HumanMessage["content"]; timestamp?: string },
 ): HumanMessage {
-  const timestamp = overrides.timestamp ?? getMessageTimestamp(msg);
-  const fields: HumanMessageFields & { timestamp?: string } = {
+  const fields: HumanMessageFields = {
     content: overrides.content ?? msg.content,
     ...(msg.id !== undefined ? { id: msg.id } : {}),
     ...(msg.name !== undefined ? { name: msg.name } : {}),
     additional_kwargs: msg.additional_kwargs,
-    response_metadata: msg.response_metadata,
-    ...(timestamp !== undefined ? { timestamp } : {}),
+    response_metadata:
+      overrides.timestamp === undefined
+        ? msg.response_metadata
+        : { ...msg.response_metadata, created_at: overrides.timestamp },
   };
-  return applyMessageTimestamp(new HumanMessage(fields), timestamp);
+  return new HumanMessage(fields);
 }
 
 function copyToolMessage(msg: ToolMessage, timestamp: string): ToolMessage {
-  const fields: ToolMessageFields & { timestamp?: string } = {
+  const fields: ToolMessageFields = {
     content: msg.content,
     tool_call_id: msg.tool_call_id,
     ...(msg.id !== undefined ? { id: msg.id } : {}),
@@ -234,10 +211,9 @@ function copyToolMessage(msg: ToolMessage, timestamp: string): ToolMessage {
     ...(msg.status !== undefined ? { status: msg.status } : {}),
     ...(msg.metadata !== undefined ? { metadata: msg.metadata } : {}),
     additional_kwargs: msg.additional_kwargs,
-    response_metadata: msg.response_metadata,
-    timestamp,
+    response_metadata: { ...msg.response_metadata, created_at: timestamp },
   };
-  return applyMessageTimestamp(new ToolMessage(fields), timestamp);
+  return new ToolMessage(fields);
 }
 
 function attachTurnContextTag(msg: HumanMessage, tag: string): HumanMessage {
@@ -376,10 +352,10 @@ function prependMessagesToCommand(
 }
 
 /**
- * Create middleware that stamps UTC ISO-8601 timestamps on `HumanMessage`,
- * `AIMessage`, and `ToolMessage` instances and optionally prepends a
- * `<turn_context timestamp="..." day="..." />` tag onto `HumanMessage` copies
- * in the model prompt without mutating state.
+ * Stamp `response_metadata.created_at` on new user turns, model replies, and
+ * tool results. Existing strings are kept; absent or non-string values are
+ * replaced with a UTC ISO 8601 string. Optional `<turn_context>` tags are only
+ * added to human message copies in the model prompt.
  */
 export function createMessageTimestampMiddleware(
   options: MessageTimestampMiddlewareOptions = {},
@@ -506,7 +482,7 @@ export function createMessageTimestampMiddleware(
       if (AIMessage.isInstance(response)) {
         const stampedResponse =
           getMessageTimestamp(response) === undefined
-            ? applyMessageTimestamp(response, clock().toISOString())
+            ? stampAIMessage(response, clock().toISOString())
             : response;
         if (persistableStampedHumans.length > 0) {
           return new Command({
@@ -522,7 +498,7 @@ export function createMessageTimestampMiddleware(
         const stampedCmd = stampMessagesInCommand(
           rawResponse,
           (entry) => AIMessage.isInstance(entry),
-          (msg, ts) => applyMessageTimestamp(msg, ts),
+          stampAIMessage,
           clock,
         );
         return (persistableStampedHumans.length > 0
@@ -540,7 +516,7 @@ export function createMessageTimestampMiddleware(
           ) {
             changed = true;
             stampValue ??= clock().toISOString();
-            return applyMessageTimestamp(msg, stampValue);
+            return stampAIMessage(msg, stampValue);
           }
           return msg;
         });

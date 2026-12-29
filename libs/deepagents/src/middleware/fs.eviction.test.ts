@@ -9,7 +9,6 @@ import {
   NUM_CHARS_PER_TOKEN,
   MAX_BINARY_READ_SIZE_BYTES,
 } from "./fs.js";
-import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 import { StateBackend } from "../backends/state.js";
 import type { FileData } from "../backends/protocol.js";
 
@@ -751,15 +750,13 @@ describe("tool result eviction with image blocks", () => {
     });
 
     const toolTs = "2026-12-29T19:01:00.000Z";
-    const largeToolMsg = applyMessageTimestamp(
-      new ToolMessage({
-        content: "large tool output\n".repeat(200),
-        tool_call_id: "call_ts",
-        name: "external_tool",
-        id: "t-ts",
-      }),
-      toolTs,
-    );
+    const largeToolMsg = new ToolMessage({
+      content: "large tool output\n".repeat(200),
+      tool_call_id: "call_ts",
+      name: "external_tool",
+      id: "t-ts",
+      response_metadata: { created_at: toolTs },
+    });
     const wrappedTool = await (middleware as any).wrapToolCall(
       {
         toolCall: { id: "call_ts", name: "external_tool", args: {} },
@@ -769,18 +766,16 @@ describe("tool result eviction with image blocks", () => {
       async () => largeToolMsg,
     );
     expect(isCommand(wrappedTool)).toBe(true);
-    expect(getMessageTimestamp((wrappedTool as any).update.messages[0])).toBe(
-      toolTs,
-    );
+    expect(
+      (wrappedTool as any).update.messages[0].response_metadata.created_at,
+    ).toBe(toolTs);
 
     const humanTs = "2026-12-29T18:59:00.000Z";
-    const largeHumanMsg = applyMessageTimestamp(
-      new HumanMessage({
-        content: "large human input\n".repeat(200),
-        id: "h-ts",
-      }),
-      humanTs,
-    );
+    const largeHumanMsg = new HumanMessage({
+      content: "large human input\n".repeat(200),
+      id: "h-ts",
+      response_metadata: { created_at: humanTs },
+    });
     const beforeAgentResult = await (middleware as any).beforeAgent({
       messages: [largeHumanMsg],
       files: {},
@@ -788,7 +783,7 @@ describe("tool result eviction with image blocks", () => {
     expect(beforeAgentResult).toBeDefined();
     const taggedHuman = beforeAgentResult.messages[0] as HumanMessage;
     expect(taggedHuman.additional_kwargs?.lc_evicted_to).toBeDefined();
-    expect(getMessageTimestamp(taggedHuman)).toBe(humanTs);
+    expect(taggedHuman.response_metadata.created_at).toBe(humanTs);
 
     let seenRequestMessages: unknown[] = [];
     await (middleware as any).wrapModelCall(
@@ -805,8 +800,8 @@ describe("tool result eviction with image blocks", () => {
       },
     );
     expect(seenRequestMessages).toHaveLength(1);
-    expect(getMessageTimestamp(seenRequestMessages[0] as HumanMessage)).toBe(
-      humanTs,
-    );
+    expect(
+      (seenRequestMessages[0] as HumanMessage).response_metadata.created_at,
+    ).toBe(humanTs);
   });
 });

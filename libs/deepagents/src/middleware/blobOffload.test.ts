@@ -11,7 +11,6 @@ import {
   offloadMessages,
   offloadToolResult,
 } from "./blobOffload.js";
-import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 import type {
   AnyBackendProtocol,
   FileDownloadResponse,
@@ -639,15 +638,18 @@ describe("hydrateMessages", () => {
       mimeType: "image/png",
       data: PNG_BASE64,
     };
-    const toolMsg = applyMessageTimestamp(toolResult(imageBlock), tsTool);
-    const humanMsg = applyMessageTimestamp(
-      new HumanMessage({ id: "h-blob", content: [imageBlock as never] }),
-      tsHuman,
-    );
-    const aiMsg = applyMessageTimestamp(
-      new AIMessage({ id: "a-blob", content: [imageBlock as never] }),
-      tsAi,
-    );
+    const toolMsg = toolResult(imageBlock);
+    toolMsg.response_metadata.created_at = tsTool;
+    const humanMsg = new HumanMessage({
+      id: "h-blob",
+      content: [imageBlock as never],
+      response_metadata: { created_at: tsHuman },
+    });
+    const aiMsg = new AIMessage({
+      id: "a-blob",
+      content: [imageBlock as never],
+      response_metadata: { created_at: tsAi },
+    });
 
     const offloaded = await offloadMessages(
       [toolMsg, humanMsg, aiMsg],
@@ -656,14 +658,22 @@ describe("hydrateMessages", () => {
       cache,
     );
 
-    expect(getMessageTimestamp(offloaded[0] as ToolMessage)).toBe(tsTool);
-    expect(getMessageTimestamp(offloaded[1] as HumanMessage)).toBe(tsHuman);
-    expect(getMessageTimestamp(offloaded[2] as AIMessage)).toBe(tsAi);
+    expect((offloaded[0] as ToolMessage).response_metadata.created_at).toBe(
+      tsTool,
+    );
+    expect((offloaded[1] as HumanMessage).response_metadata.created_at).toBe(
+      tsHuman,
+    );
+    expect((offloaded[2] as AIMessage).response_metadata.created_at).toBe(tsAi);
 
     const hydrated = await hydrateMessages(offloaded, backend, "/blobs", cache);
 
-    expect(getMessageTimestamp(hydrated[0] as ToolMessage)).toBe(tsTool);
-    expect(getMessageTimestamp(hydrated[1] as HumanMessage)).toBe(tsHuman);
-    expect(getMessageTimestamp(hydrated[2] as AIMessage)).toBe(tsAi);
+    expect((hydrated[0] as ToolMessage).response_metadata.created_at).toBe(
+      tsTool,
+    );
+    expect((hydrated[1] as HumanMessage).response_metadata.created_at).toBe(
+      tsHuman,
+    );
+    expect((hydrated[2] as AIMessage).response_metadata.created_at).toBe(tsAi);
   });
 });

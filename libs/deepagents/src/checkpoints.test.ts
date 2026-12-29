@@ -171,6 +171,70 @@ describe("Messages channel", () => {
     expect(ids(delta.second)).toEqual(ids(delta.first));
   });
 
+  it("replays creation metadata for human, AI, and tool messages across turns", async () => {
+    const config = thread("creation-metadata");
+    const checkpointer = new MemorySaver();
+    const agent = createDeepAgent({
+      model: fakeModel()
+        .respondWithTools([{ name: "noop", args: { i: 1 }, id: "call-time" }])
+        .respond(
+          new AIMessage({
+            content: "done",
+            response_metadata: {
+              created_at: 1_700_000_000,
+              model_name: "test",
+            },
+          }),
+        )
+        .respond(new AIMessage("done again")),
+      tools: [noop],
+      checkpointer,
+    });
+    const callerTime = "2026-12-29T10:59:00-08:00";
+    const first = await agent.invoke(
+      {
+        messages: [
+          new HumanMessage({
+            content: "go",
+            response_metadata: { created_at: callerTime },
+          }),
+        ],
+      },
+      config,
+    );
+    const stamps = (messages: BaseMessage[]) =>
+      messages.map((message) => [message.type, message.response_metadata]);
+    const utcMetadata = expect.objectContaining({
+      created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/),
+    });
+    expect(stamps(first.messages)).toEqual([
+      ["human", { created_at: callerTime }],
+      ["ai", utcMetadata],
+      ["tool", utcMetadata],
+      ["ai", utcMetadata],
+    ]);
+    expect(first.messages.at(-1)?.response_metadata).toHaveProperty(
+      "model_name",
+      "test",
+    );
+    expect(
+      stamps((await agent.graph.getState(config)).values.messages),
+    ).toEqual(stamps(first.messages));
+
+    const second = await agent.invoke(
+      { messages: [new HumanMessage("again")] },
+      config,
+    );
+    expect(stamps(second.messages)).toEqual([
+      ...stamps(first.messages),
+      ["human", utcMetadata],
+      ["ai", utcMetadata],
+    ]);
+    expect(
+      stamps((await agent.graph.getState(config)).values.messages),
+    ).toEqual(stamps(second.messages));
+  });
+
   it("continues a MessagesValue thread, and leaves it readable by MessagesValue afterwards", async () => {
     const checkpointer = new MemorySaver();
     const config = thread("upgrade-and-rollback");

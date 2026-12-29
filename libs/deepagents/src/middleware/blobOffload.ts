@@ -16,7 +16,6 @@ import type {
   FileDownloadResponse,
   FileUploadResponse,
 } from "../backends/protocol.js";
-import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 
 /**
  * Key in a content block's `metadata` holding the SHA-256 digest of an
@@ -388,56 +387,44 @@ function messageHasRefs(message: unknown): boolean {
 
 function withContent(message: unknown, content: unknown): unknown {
   if (ToolMessage.isInstance(message)) {
-    return applyMessageTimestamp(
-      new ToolMessage({
-        content: content as never,
-        tool_call_id: message.tool_call_id,
-        name: message.name,
-        id: message.id,
-        artifact: message.artifact,
-        status: message.status,
-        additional_kwargs: message.additional_kwargs,
-        response_metadata: message.response_metadata,
-        metadata: message.metadata,
-      }),
-      getMessageTimestamp(message),
-    );
+    return new ToolMessage({
+      content: content as never,
+      tool_call_id: message.tool_call_id,
+      name: message.name,
+      id: message.id,
+      artifact: message.artifact,
+      status: message.status,
+      additional_kwargs: message.additional_kwargs,
+      response_metadata: message.response_metadata,
+      metadata: message.metadata,
+    });
   }
   if (HumanMessage.isInstance(message)) {
-    return applyMessageTimestamp(
-      new HumanMessage({
-        content: content as never,
-        id: message.id,
-        additional_kwargs: message.additional_kwargs,
-        response_metadata: message.response_metadata,
-      }),
-      getMessageTimestamp(message),
-    );
+    return new HumanMessage({
+      content: content as never,
+      id: message.id,
+      additional_kwargs: message.additional_kwargs,
+      response_metadata: message.response_metadata,
+    });
   }
   if (AIMessage.isInstance(message)) {
-    return applyMessageTimestamp(
-      new AIMessage({
-        content: content as never,
-        id: message.id,
-        tool_calls: message.tool_calls,
-        invalid_tool_calls: message.invalid_tool_calls,
-        usage_metadata: message.usage_metadata,
-        additional_kwargs: message.additional_kwargs,
-        response_metadata: message.response_metadata,
-      }),
-      getMessageTimestamp(message),
-    );
+    return new AIMessage({
+      content: content as never,
+      id: message.id,
+      tool_calls: message.tool_calls,
+      invalid_tool_calls: message.invalid_tool_calls,
+      usage_metadata: message.usage_metadata,
+      additional_kwargs: message.additional_kwargs,
+      response_metadata: message.response_metadata,
+    });
   }
   if (SystemMessage.isInstance(message)) {
-    return applyMessageTimestamp(
-      new SystemMessage({
-        content: content as never,
-        id: message.id,
-        additional_kwargs: message.additional_kwargs,
-        response_metadata: message.response_metadata,
-      }),
-      getMessageTimestamp(message),
-    );
+    return new SystemMessage({
+      content: content as never,
+      id: message.id,
+      additional_kwargs: message.additional_kwargs,
+      response_metadata: message.response_metadata,
+    });
   }
   // oxlint-disable-next-line no-console
   console.warn(
