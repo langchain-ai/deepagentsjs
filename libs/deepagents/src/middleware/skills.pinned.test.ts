@@ -134,10 +134,10 @@ describe("pinned skills", () => {
     );
 
     const [, user, ...skills] = model.calls[0].messages;
-    expect([user.type, user.content]).toEqual([
-      "human",
-      "/write-tests /house-style for auth.py",
-    ]);
+    expect(user.type).toBe("human");
+    expect(user.content).toMatch(
+      /^<turn_context timestamp="[^"]+" day="[^"]+" \/>\n\/write-tests \/house-style for auth\.py$/,
+    );
     expect(skills.map((m) => [m.type, m.content, m.additional_kwargs])).toEqual(
       [
         [

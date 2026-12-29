@@ -11,6 +11,7 @@ import {
   offloadMessages,
   offloadToolResult,
 } from "./blobOffload.js";
+import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 import type {
   AnyBackendProtocol,
   FileDownloadResponse,
@@ -624,5 +625,45 @@ describe("hydrateMessages", () => {
     expect((result as HumanMessage).content).toEqual([
       { type: "image", mimeType: "image/png", data: PNG_BASE64 },
     ]);
+  });
+
+  it("preserves timestamp through offload and hydration for ToolMessage, HumanMessage, and AIMessage", async () => {
+    const backend = fakeBackend();
+    const cache = new Map<string, string>();
+    const tsTool = "2026-12-29T18:59:00.000Z";
+    const tsHuman = "2026-12-29T18:58:00.000Z";
+    const tsAi = "2026-12-29T18:58:30.000Z";
+
+    const imageBlock = {
+      type: "image",
+      mimeType: "image/png",
+      data: PNG_BASE64,
+    };
+    const toolMsg = applyMessageTimestamp(toolResult(imageBlock), tsTool);
+    const humanMsg = applyMessageTimestamp(
+      new HumanMessage({ id: "h-blob", content: [imageBlock as never] }),
+      tsHuman,
+    );
+    const aiMsg = applyMessageTimestamp(
+      new AIMessage({ id: "a-blob", content: [imageBlock as never] }),
+      tsAi,
+    );
+
+    const offloaded = await offloadMessages(
+      [toolMsg, humanMsg, aiMsg],
+      backend,
+      "/blobs",
+      cache,
+    );
+
+    expect(getMessageTimestamp(offloaded[0] as ToolMessage)).toBe(tsTool);
+    expect(getMessageTimestamp(offloaded[1] as HumanMessage)).toBe(tsHuman);
+    expect(getMessageTimestamp(offloaded[2] as AIMessage)).toBe(tsAi);
+
+    const hydrated = await hydrateMessages(offloaded, backend, "/blobs", cache);
+
+    expect(getMessageTimestamp(hydrated[0] as ToolMessage)).toBe(tsTool);
+    expect(getMessageTimestamp(hydrated[1] as HumanMessage)).toBe(tsHuman);
+    expect(getMessageTimestamp(hydrated[2] as AIMessage)).toBe(tsAi);
   });
 });

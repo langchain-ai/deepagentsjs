@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { getCurrentTaskInput, isCommand } from "@langchain/langgraph";
-import { ToolMessage, type StructuredTool } from "langchain";
+import { ToolMessage, HumanMessage, type StructuredTool } from "langchain";
 
 import {
   createContentPreview,
@@ -9,6 +9,7 @@ import {
   NUM_CHARS_PER_TOKEN,
   MAX_BINARY_READ_SIZE_BYTES,
 } from "./fs.js";
+import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 import { StateBackend } from "../backends/state.js";
 import type { FileData } from "../backends/protocol.js";
 
@@ -738,5 +739,74 @@ describe("tool result eviction with image blocks", () => {
     expect(notice.text).toContain(evictedPath);
     expect(image).toEqual(imageBlock);
     expect(messages[0].content).toHaveLength(2);
+  });
+
+  it("preserves timestamp when evicting large ToolMessages and HumanMessages", async () => {
+    const state = { messages: [] as unknown[], files: {} };
+    vi.mocked(getCurrentTaskInput).mockReturnValue(state);
+    const middleware = createFilesystemMiddleware({
+      backend: () => new StateBackend({ state, store: undefined }),
+      toolTokenLimitBeforeEvict: 50,
+      humanMessageTokenLimitBeforeEvict: 50,
+    });
+
+    const toolTs = "2026-12-29T19:01:00.000Z";
+    const largeToolMsg = applyMessageTimestamp(
+      new ToolMessage({
+        content: "large tool output\n".repeat(200),
+        tool_call_id: "call_ts",
+        name: "external_tool",
+        id: "t-ts",
+      }),
+      toolTs,
+    );
+    const wrappedTool = await (middleware as any).wrapToolCall(
+      {
+        toolCall: { id: "call_ts", name: "external_tool", args: {} },
+        state,
+        runtime: {},
+      },
+      async () => largeToolMsg,
+    );
+    expect(isCommand(wrappedTool)).toBe(true);
+    expect(getMessageTimestamp((wrappedTool as any).update.messages[0])).toBe(
+      toolTs,
+    );
+
+    const humanTs = "2026-12-29T18:59:00.000Z";
+    const largeHumanMsg = applyMessageTimestamp(
+      new HumanMessage({
+        content: "large human input\n".repeat(200),
+        id: "h-ts",
+      }),
+      humanTs,
+    );
+    const beforeAgentResult = await (middleware as any).beforeAgent({
+      messages: [largeHumanMsg],
+      files: {},
+    });
+    expect(beforeAgentResult).toBeDefined();
+    const taggedHuman = beforeAgentResult.messages[0] as HumanMessage;
+    expect(taggedHuman.additional_kwargs?.lc_evicted_to).toBeDefined();
+    expect(getMessageTimestamp(taggedHuman)).toBe(humanTs);
+
+    let seenRequestMessages: unknown[] = [];
+    await (middleware as any).wrapModelCall(
+      {
+        messages: [taggedHuman],
+        tools: [],
+        systemMessage: { concat: (s: string) => s },
+        state: { messages: [taggedHuman], files: {} },
+        runtime: {},
+      },
+      async (req: { messages: unknown[] }) => {
+        seenRequestMessages = req.messages;
+        return null;
+      },
+    );
+    expect(seenRequestMessages).toHaveLength(1);
+    expect(getMessageTimestamp(seenRequestMessages[0] as HumanMessage)).toBe(
+      humanTs,
+    );
   });
 });

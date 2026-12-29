@@ -69,7 +69,7 @@ describe("formatTurnContextTag", () => {
     );
   });
 
-  it("falls back to timestamp-only tag for unparseable or invalid timestamps and escapes quotes", () => {
+  it("falls back to timestamp-only tag for unparsable or invalid timestamps and escapes quotes", () => {
     expect(formatTurnContextTag("not-a-timestamp")).toBe(
       '<turn_context timestamp="not-a-timestamp" />',
     );
@@ -89,7 +89,7 @@ describe("createMessageTimestampMiddleware", () => {
   });
 
   describe("beforeModel", () => {
-    it("stamps unstamped HumanMessages once and updates in place by ID", async () => {
+    it("stamps trailing unstamped HumanMessages once and updates in place by ID", async () => {
       const clock = makeSequentialClock([
         "2026-12-29T18:59:00.123Z",
         "2026-12-29T19:05:00.000Z",
@@ -102,8 +102,7 @@ describe("createMessageTimestampMiddleware", () => {
       >(mw, "beforeModel");
 
       const h1 = new HumanMessage({ content: "first", id: "h-1" });
-      const a1 = new AIMessage({ content: "reply", id: "a-1" });
-      const update1 = beforeModel({ messages: [h1, a1] });
+      const update1 = beforeModel({ messages: [h1] });
 
       expect(update1).toBeDefined();
       expect(update1?.messages).toHaveLength(1);
@@ -114,11 +113,12 @@ describe("createMessageTimestampMiddleware", () => {
       // Original message is never mutated
       expect(getMessageTimestamp(h1)).toBeUndefined();
 
-      const state1 = addMessages([h1, a1], update1!.messages);
+      const a1 = new AIMessage({ content: "reply", id: "a-1" });
+      const state1 = addMessages([h1], update1!.messages).concat([a1]);
       expect(state1).toHaveLength(2);
       expect(getMessageTimestamp(state1[0])).toBe("2026-12-29T18:59:00.123Z");
 
-      // Re-running with all HumanMessages stamped is a no-op
+      // Re-running with all trailing HumanMessages stamped is a no-op
       expect(beforeModel({ messages: state1 })).toBeUndefined();
 
       // Mid-run new HumanMessage gets stamped without re-stamping earlier one
@@ -134,6 +134,94 @@ describe("createMessageTimestampMiddleware", () => {
       expect(state2).toHaveLength(3);
       expect(getMessageTimestamp(state2[0])).toBe("2026-12-29T18:59:00.123Z");
       expect(getMessageTimestamp(state2[2])).toBe("2026-12-29T19:05:00.000Z");
+    });
+
+    it("leaves older unstamped HumanMessages before an AIMessage unstamped on resumed threads", () => {
+      const mw = createMessageTimestampMiddleware({
+        clock: () => new Date("2026-12-29T20:00:00.000Z"),
+      });
+      const beforeModel = getHook<
+        (state: {
+          messages: BaseMessage[];
+        }) => { messages: BaseMessage[] } | undefined
+      >(mw, "beforeModel");
+
+      const oldHuman = new HumanMessage({ content: "days ago", id: "h-old" });
+      const oldAi = new AIMessage({ content: "old reply", id: "a-old" });
+      const newHuman = new HumanMessage({ content: "new turn", id: "h-new" });
+
+      // No trailing human message after AIMessage -> no-op
+      expect(beforeModel({ messages: [oldHuman, oldAi] })).toBeUndefined();
+
+      // Only the new trailing HumanMessage after the last AIMessage is stamped
+      const update = beforeModel({ messages: [oldHuman, oldAi, newHuman] });
+      expect(update).toBeDefined();
+      expect(update?.messages).toHaveLength(1);
+      expect(update?.messages[0].id).toBe("h-new");
+      expect(getMessageTimestamp(update!.messages[0])).toBe(
+        "2026-12-29T20:00:00.000Z",
+      );
+
+      const reduced = addMessages(
+        [oldHuman, oldAi, newHuman],
+        update!.messages,
+      );
+      expect(getMessageTimestamp(reduced[0])).toBeUndefined();
+      expect(getMessageTimestamp(reduced[2])).toBe("2026-12-29T20:00:00.000Z");
+    });
+
+    it("skips synthetic internal HumanMessages while stamping notifications", () => {
+      const mw = createMessageTimestampMiddleware({
+        clock: () => new Date("2026-12-29T20:00:00.000Z"),
+      });
+      const beforeModel = getHook<
+        (state: {
+          messages: BaseMessage[];
+        }) => { messages: BaseMessage[] } | undefined
+      >(mw, "beforeModel");
+
+      const mediaLegacy = new HumanMessage({
+        content: [{ type: "image", mimeType: "image/png", data: "abc" }],
+        id: "h-media-legacy",
+        additional_kwargs: { read_file_media_result: true },
+      });
+      const mediaLcSource = new HumanMessage({
+        content: [{ type: "image", mimeType: "image/png", data: "abc" }],
+        id: "h-media-source",
+        additional_kwargs: { lc_source: "read_file_media_result" },
+      });
+      const pinnedSkill = new HumanMessage({
+        content:
+          '<skill name="demo" path="/skills/demo/SKILL.md">\nDo X\n</skill>',
+        id: "h-skill",
+        additional_kwargs: { lc_source: "pinned_skill" },
+      });
+      const rawPinnedSkill = new HumanMessage({
+        content:
+          '<skill name="raw" path="/skills/raw/SKILL.md">\nDo Y\n</skill>',
+        id: "h-skill-raw",
+      });
+      const notification = new HumanMessage({
+        content: "Background task finished",
+        id: "h-notif",
+        additional_kwargs: { lc_source: "async_subagent" },
+      });
+
+      const update = beforeModel({
+        messages: [
+          mediaLegacy,
+          mediaLcSource,
+          pinnedSkill,
+          rawPinnedSkill,
+          notification,
+        ],
+      });
+
+      expect(update?.messages).toHaveLength(1);
+      expect(update?.messages[0].id).toBe("h-notif");
+      expect(getMessageTimestamp(update!.messages[0])).toBe(
+        "2026-12-29T20:00:00.000Z",
+      );
     });
 
     it("preserves caller-supplied timestamp on HumanMessage", () => {
@@ -278,7 +366,7 @@ describe("createMessageTimestampMiddleware", () => {
       expect(response.content).toBe("Model reply");
     });
 
-    it("skips rendering turn_context on synthetic read_file_media_result HumanMessages", async () => {
+    it("skips stamping and rendering turn_context on synthetic internal HumanMessages", async () => {
       const mw = createMessageTimestampMiddleware({
         clock: () => new Date("2026-12-29T19:00:00Z"),
       });
@@ -296,16 +384,38 @@ describe("createMessageTimestampMiddleware", () => {
       (mediaMsg as HumanMessage & { timestamp?: string }).timestamp =
         "2026-12-29T18:59:00Z";
 
-      let seenMessages: BaseMessage[] = [];
-      await wrapModelCall({ messages: [mediaMsg] }, async (req) => {
-        seenMessages = req.messages;
-        return new AIMessage("ok");
+      const mediaSourceMsg = new HumanMessage({
+        content: [{ type: "image", mimeType: "image/png", data: "def" }],
+        additional_kwargs: { lc_source: "read_file_media_result" },
       });
 
+      const pinnedSkillMsg = new HumanMessage({
+        content:
+          '<skill name="demo" path="/skills/demo/SKILL.md">\nFollow rules\n</skill>',
+        additional_kwargs: { lc_source: "pinned_skill" },
+      });
+
+      const summaryMsg = new HumanMessage({
+        content: "Here is a summary of the conversation to date:",
+        additional_kwargs: { lc_source: "summarization" },
+      });
+
+      let seenMessages: BaseMessage[] = [];
+      await wrapModelCall(
+        { messages: [mediaMsg, mediaSourceMsg, pinnedSkillMsg, summaryMsg] },
+        async (req) => {
+          seenMessages = req.messages;
+          return new AIMessage("ok");
+        },
+      );
+
       expect(seenMessages[0]).toBe(mediaMsg);
-      expect(seenMessages[0].content).toEqual([
-        { type: "image", mimeType: "image/png", data: "abc" },
-      ]);
+      expect(seenMessages[1]).toBe(mediaSourceMsg);
+      expect(getMessageTimestamp(seenMessages[1])).toBeUndefined();
+      expect(seenMessages[2]).toBe(pinnedSkillMsg);
+      expect(getMessageTimestamp(seenMessages[2])).toBeUndefined();
+      expect(seenMessages[3]).toBe(summaryMsg);
+      expect(getMessageTimestamp(seenMessages[3])).toBeUndefined();
     });
 
     it("is idempotent when messages already carry a turn_context tag", async () => {
@@ -636,6 +746,146 @@ describe("createMessageTimestampMiddleware", () => {
       expect(subagentHuman?.content as string).toMatch(
         /^<turn_context timestamp="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z" day="(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)" \/>\nCheck clock$/,
       );
+    });
+
+    it("stamps later beforeModel HumanMessage injections on call 1 with stable timestamps across calls and skips synthetic injections", async () => {
+      const clock = makeSequentialClock([
+        "2026-12-29T18:59:00.000Z", // user turn in beforeModel
+        "2026-12-29T18:59:05.000Z", // injected notification in wrapModelCall call 1
+        "2026-12-29T18:59:10.000Z", // AI response 1
+        "2026-12-29T18:59:15.000Z", // ToolMessage
+        "2026-12-29T18:59:20.000Z", // AI response 2 (must NOT re-stamp injected notification)
+      ]);
+      const seenPrompts: BaseMessage[][] = [];
+      let injected = false;
+
+      const echo = tool(({ text }) => `echo:${text}`, {
+        name: "echo",
+        description: "Echo input",
+        schema: z.object({ text: z.string() }),
+      });
+
+      const baseModel = fakeModel()
+        .respondWithTools([
+          { id: "call-inj-1", name: "echo", args: { text: "ping" } },
+        ])
+        .respond(new AIMessage("Done after injection"));
+
+      // Custom middleware runs AFTER MessageTimestampMiddleware in createDeepAgent.
+      const lateInjector = createMiddleware({
+        name: "LateInjectorMiddleware",
+        beforeModel: () => {
+          if (injected) return undefined;
+          injected = true;
+          return {
+            messages: [
+              new HumanMessage({
+                content: "Background job finished",
+                id: "inj-notif-1",
+                additional_kwargs: { lc_source: "async_subagent" },
+              }),
+              new HumanMessage({
+                content:
+                  '<skill name="demo" path="/skills/demo/SKILL.md">\nUse demo.\n</skill>',
+                id: "inj-skill-1",
+                additional_kwargs: { lc_source: "pinned_skill" },
+              }),
+            ],
+          };
+        },
+      });
+
+      const observerMiddleware = createMiddleware({
+        name: "PromptObserverMiddleware",
+        wrapModelCall: (request, handler) => {
+          seenPrompts.push(request.messages);
+          return handler(request);
+        },
+      });
+
+      const agent = createDeepAgent({
+        model: baseModel,
+        tools: [echo],
+        middleware: [
+          createMessageTimestampMiddleware({ clock }),
+          lateInjector,
+          observerMiddleware,
+        ],
+      });
+
+      const result = await agent.invoke({
+        messages: [new HumanMessage({ content: "Start", id: "user-inj-1" })],
+      });
+
+      expect(seenPrompts).toHaveLength(2);
+
+      // Call 1 sees the injected notification already stamped and tagged, and pinned skill untouched
+      const call1Notif = seenPrompts[0].find((m) => m.id === "inj-notif-1");
+      const call2Notif = seenPrompts[1].find((m) => m.id === "inj-notif-1");
+      expect(call1Notif?.content).toBe(
+        '<turn_context timestamp="2026-12-29T18:59:05Z" day="Tuesday" />\nBackground job finished',
+      );
+      // Call 2 has the exact same tag (stable prompt cache prefix, never re-stamped)
+      expect(call2Notif?.content).toBe(call1Notif?.content);
+
+      const call1Skill = seenPrompts[0].find((m) => m.id === "inj-skill-1");
+      const call2Skill = seenPrompts[1].find((m) => m.id === "inj-skill-1");
+      expect(call1Skill?.content).toBe(
+        '<skill name="demo" path="/skills/demo/SKILL.md">\nUse demo.\n</skill>',
+      );
+      expect(call2Skill?.content).toBe(call1Skill?.content);
+
+      // Persisted state has the exact timestamp on the notification and none on the pinned skill
+      const stateNotif = result.messages.find((m) => m.id === "inj-notif-1");
+      const stateSkill = result.messages.find((m) => m.id === "inj-skill-1");
+      expect(getMessageTimestamp(stateNotif!)).toBe("2026-12-29T18:59:05.000Z");
+      expect(stateNotif?.content).toBe("Background job finished");
+      expect(getMessageTimestamp(stateSkill!)).toBeUndefined();
+    });
+
+    it("leaves pre-existing unstamped HumanMessages before an AIMessage unstamped and untagged on resumed threads", async () => {
+      const clock = makeSequentialClock([
+        "2026-12-29T20:00:00.000Z",
+        "2026-12-29T20:00:05.000Z",
+      ]);
+      const seenPrompts: BaseMessage[][] = [];
+
+      const observerMiddleware = createMiddleware({
+        name: "PromptObserverMiddleware",
+        wrapModelCall: (request, handler) => {
+          seenPrompts.push(request.messages);
+          return handler(request);
+        },
+      });
+
+      const agent = createDeepAgent({
+        model: fakeModel().respond(new AIMessage("New reply")),
+        middleware: [
+          createMessageTimestampMiddleware({ clock }),
+          observerMiddleware,
+        ],
+      });
+
+      const result = await agent.invoke({
+        messages: [
+          new HumanMessage({ content: "Old question", id: "h-old" }),
+          new AIMessage({ content: "Old answer", id: "a-old" }),
+          new HumanMessage({ content: "Follow-up", id: "h-new" }),
+        ],
+      });
+
+      expect(seenPrompts).toHaveLength(1);
+      const promptOld = seenPrompts[0].find((m) => m.id === "h-old");
+      const promptNew = seenPrompts[0].find((m) => m.id === "h-new");
+      expect(promptOld?.content).toBe("Old question");
+      expect(promptNew?.content).toBe(
+        '<turn_context timestamp="2026-12-29T20:00:00Z" day="Tuesday" />\nFollow-up',
+      );
+
+      const stateOld = result.messages.find((m) => m.id === "h-old");
+      const stateNew = result.messages.find((m) => m.id === "h-new");
+      expect(getMessageTimestamp(stateOld!)).toBeUndefined();
+      expect(getMessageTimestamp(stateNew!)).toBe("2026-12-29T20:00:00.000Z");
     });
   });
 });

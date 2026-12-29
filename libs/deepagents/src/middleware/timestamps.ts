@@ -46,6 +46,12 @@ type StructuredResponsePayload = {
 
 const TURN_CONTEXT_PREFIX = "<turn_context ";
 
+const SYNTHETIC_HUMAN_SOURCES = new Set([
+  "read_file_media_result",
+  "pinned_skill",
+  "summarization",
+]);
+
 const WEEKDAYS = [
   "Sunday",
   "Monday",
@@ -150,6 +156,58 @@ export function formatTurnContextTag(timestamp: string): string {
   return `<turn_context timestamp="${escapeXmlAttr(timestamp)}" />`;
 }
 
+/**
+ * Apply an existing or newly minted `timestamp` to a message instance and its
+ * `lc_kwargs` so serialization preserves it across `@langchain/core` versions.
+ */
+export function applyMessageTimestamp<T extends BaseMessage>(
+  target: T,
+  timestamp: string | undefined,
+): T {
+  if (timestamp === undefined) {
+    return target;
+  }
+  (target as TimestampedMessage).timestamp = timestamp;
+  if (
+    target.lc_kwargs != null &&
+    typeof target.lc_kwargs === "object" &&
+    !Array.isArray(target.lc_kwargs)
+  ) {
+    target.lc_kwargs.timestamp = timestamp;
+  }
+  return target;
+}
+
+function isSyntheticHumanMessage(msg: HumanMessage): boolean {
+  const kwargs = msg.additional_kwargs;
+  if (kwargs?.read_file_media_result === true) {
+    return true;
+  }
+  if (
+    typeof kwargs?.lc_source === "string" &&
+    SYNTHETIC_HUMAN_SOURCES.has(kwargs.lc_source)
+  ) {
+    return true;
+  }
+  if (
+    typeof msg.content === "string" &&
+    /^<skill\s/.test(msg.content) &&
+    msg.content.includes("</skill>")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function findLastAIMessageIndex(messages: readonly BaseMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (AIMessage.isInstance(messages[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function copyHumanMessage(
   msg: HumanMessage,
   overrides: { content?: HumanMessage["content"]; timestamp?: string },
@@ -163,23 +221,7 @@ function copyHumanMessage(
     response_metadata: msg.response_metadata,
     ...(timestamp !== undefined ? { timestamp } : {}),
   };
-  const copy = new HumanMessage(fields);
-  if (timestamp !== undefined) {
-    (copy as TimestampedMessage<HumanMessage>).timestamp = timestamp;
-  }
-  return copy;
-}
-
-function stampAIMessage<T extends AIMessage>(msg: T, timestamp: string): T {
-  (msg as TimestampedMessage<AIMessage>).timestamp = timestamp;
-  if (
-    msg.lc_kwargs != null &&
-    typeof msg.lc_kwargs === "object" &&
-    !Array.isArray(msg.lc_kwargs)
-  ) {
-    msg.lc_kwargs.timestamp = timestamp;
-  }
-  return msg;
+  return applyMessageTimestamp(new HumanMessage(fields), timestamp);
 }
 
 function copyToolMessage(msg: ToolMessage, timestamp: string): ToolMessage {
@@ -195,9 +237,7 @@ function copyToolMessage(msg: ToolMessage, timestamp: string): ToolMessage {
     response_metadata: msg.response_metadata,
     timestamp,
   };
-  const copy = new ToolMessage(fields);
-  (copy as TimestampedMessage<ToolMessage>).timestamp = timestamp;
-  return copy;
+  return applyMessageTimestamp(new ToolMessage(fields), timestamp);
 }
 
 function attachTurnContextTag(msg: HumanMessage, tag: string): HumanMessage {
@@ -305,6 +345,36 @@ function stampMessagesInCommand(
   return cmd;
 }
 
+function prependMessagesToCommand(
+  cmd: Command,
+  extra: readonly BaseMessage[],
+): Command {
+  if (extra.length === 0) {
+    return cmd;
+  }
+  const rawUpdate = cmd.update;
+  if (
+    rawUpdate == null ||
+    typeof rawUpdate !== "object" ||
+    Array.isArray(rawUpdate)
+  ) {
+    return new Command({
+      ...(cmd.graph !== undefined ? { graph: cmd.graph } : {}),
+      ...(cmd.goto !== undefined ? { goto: cmd.goto } : {}),
+      ...(cmd.resume !== undefined ? { resume: cmd.resume } : {}),
+      update: { messages: [...extra] },
+    });
+  }
+  const update = rawUpdate as Record<string, unknown>;
+  const rawMessages = update.messages;
+  const mergedMessages = Array.isArray(rawMessages)
+    ? [...extra, ...rawMessages]
+    : rawMessages !== undefined
+      ? [...extra, rawMessages]
+      : [...extra];
+  return cloneCommandWithMessages(cmd, update, mergedMessages);
+}
+
 /**
  * Create middleware that stamps UTC ISO-8601 timestamps on `HumanMessage`,
  * `AIMessage`, and `ToolMessage` instances and optionally prepends a
@@ -327,14 +397,18 @@ export function createMessageTimestampMiddleware(
         return undefined;
       }
 
+      const lastAiIndex = findLastAIMessageIndex(messages);
       let stampValue: string | undefined;
       const updatedHumans: HumanMessage[] = [];
       const allMessages: BaseMessage[] = [];
       let missingId = false;
 
-      for (const msg of messages) {
+      for (let i = 0; i < messages.length; i += 1) {
+        const msg = messages[i];
         if (
+          i > lastAiIndex &&
           HumanMessage.isInstance(msg) &&
+          !isSyntheticHumanMessage(msg) &&
           getMessageTimestamp(msg) === undefined
         ) {
           stampValue ??= clock().toISOString();
@@ -367,21 +441,52 @@ export function createMessageTimestampMiddleware(
 
     wrapModelCall: async (request, handler) => {
       let modifiedRequest = request;
+      const persistableStampedHumans: HumanMessage[] = [];
 
-      if (includeInPrompt && request.messages && request.messages.length > 0) {
+      if (request.messages && request.messages.length > 0) {
+        const lastAiIndex = findLastAIMessageIndex(request.messages);
+        const stateMessages = (
+          request as { state?: { messages?: BaseMessage[] } }
+        ).state?.messages;
+        const stateMessageIds = new Set<string>();
+        if (Array.isArray(stateMessages)) {
+          for (const stateMsg of stateMessages) {
+            if (typeof stateMsg?.id === "string") {
+              stateMessageIds.add(stateMsg.id);
+            }
+          }
+        }
+
         let changed = false;
-        const renderedMessages = request.messages.map((msg) => {
+        let stampValue: string | undefined;
+        const renderedMessages = request.messages.map((msg, index) => {
           if (!HumanMessage.isInstance(msg)) {
             return msg;
           }
-          if (msg.additional_kwargs?.read_file_media_result === true) {
+          if (isSyntheticHumanMessage(msg)) {
             return msg;
           }
-          const ts = getMessageTimestamp(msg);
-          if (ts === undefined) {
-            return msg;
+          let ts = getMessageTimestamp(msg);
+          let workingMsg = msg;
+          if (ts === undefined && index > lastAiIndex) {
+            stampValue ??= clock().toISOString();
+            ts = stampValue;
+            workingMsg = copyHumanMessage(msg, { timestamp: ts });
+            changed = true;
+            if (
+              typeof workingMsg.id === "string" &&
+              stateMessageIds.has(workingMsg.id)
+            ) {
+              persistableStampedHumans.push(workingMsg);
+            }
           }
-          const rendered = attachTurnContextTag(msg, formatTurnContextTag(ts));
+          if (!includeInPrompt || ts === undefined) {
+            return workingMsg;
+          }
+          const rendered = attachTurnContextTag(
+            workingMsg,
+            formatTurnContextTag(ts),
+          );
           if (rendered !== msg) {
             changed = true;
           }
@@ -399,21 +504,30 @@ export function createMessageTimestampMiddleware(
       const response = await handler(modifiedRequest);
 
       if (AIMessage.isInstance(response)) {
-        if (getMessageTimestamp(response) === undefined) {
-          return stampAIMessage(response, clock().toISOString());
+        const stampedResponse =
+          getMessageTimestamp(response) === undefined
+            ? applyMessageTimestamp(response, clock().toISOString())
+            : response;
+        if (persistableStampedHumans.length > 0) {
+          return new Command({
+            update: { messages: persistableStampedHumans },
+          }) as unknown as AIMessage;
         }
-        return response;
+        return stampedResponse;
       }
 
       const rawResponse: unknown = response;
 
       if (isCommand(rawResponse)) {
-        return stampMessagesInCommand(
+        const stampedCmd = stampMessagesInCommand(
           rawResponse,
           (entry) => AIMessage.isInstance(entry),
-          (msg, ts) => stampAIMessage(msg as AIMessage, ts),
+          (msg, ts) => applyMessageTimestamp(msg, ts),
           clock,
         );
+        return (persistableStampedHumans.length > 0
+          ? prependMessagesToCommand(stampedCmd, persistableStampedHumans)
+          : stampedCmd) as unknown as AIMessage;
       }
 
       if (isStructuredResponsePayload(rawResponse)) {
@@ -426,14 +540,14 @@ export function createMessageTimestampMiddleware(
           ) {
             changed = true;
             stampValue ??= clock().toISOString();
-            return stampAIMessage(msg, stampValue);
+            return applyMessageTimestamp(msg, stampValue);
           }
           return msg;
         });
-        if (changed) {
+        if (changed || persistableStampedHumans.length > 0) {
           return {
             ...rawResponse,
-            messages: stampedMessages,
+            messages: [...persistableStampedHumans, ...stampedMessages],
           } as unknown as AIMessage;
         }
       }

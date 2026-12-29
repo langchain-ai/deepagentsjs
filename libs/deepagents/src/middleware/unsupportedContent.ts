@@ -1,6 +1,7 @@
 import { createMiddleware } from "langchain";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import type { BaseMessage } from "@langchain/core/messages";
+import { applyMessageTimestamp, getMessageTimestamp } from "./timestamps.js";
 
 const PDF_MIME_TYPE = "application/pdf";
 
@@ -159,25 +160,31 @@ export function scrubUnsupportedMultimodalContent(
     }
     changed = true;
     if (isTool) {
-      return new ToolMessage({
+      return applyMessageTimestamp(
+        new ToolMessage({
+          content,
+          tool_call_id: message.tool_call_id,
+          name: message.name,
+          id: message.id,
+          artifact: message.artifact,
+          status: message.status,
+          metadata: message.metadata,
+          additional_kwargs: message.additional_kwargs,
+          response_metadata: message.response_metadata,
+        }),
+        getMessageTimestamp(message),
+      );
+    }
+    return applyMessageTimestamp(
+      new HumanMessage({
         content,
-        tool_call_id: message.tool_call_id,
         name: message.name,
         id: message.id,
-        artifact: message.artifact,
-        status: message.status,
-        metadata: message.metadata,
         additional_kwargs: message.additional_kwargs,
         response_metadata: message.response_metadata,
-      });
-    }
-    return new HumanMessage({
-      content,
-      name: message.name,
-      id: message.id,
-      additional_kwargs: message.additional_kwargs,
-      response_metadata: message.response_metadata,
-    });
+      }),
+      getMessageTimestamp(message),
+    );
   });
   return changed ? result : (messages as BaseMessage[]);
 }

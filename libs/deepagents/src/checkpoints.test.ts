@@ -132,7 +132,9 @@ describe("Messages channel", () => {
     const result = await agent.invoke(go, config);
 
     expect(result.messages).toHaveLength(62);
-    expect(await copyLengths(checkpointer, config)).toEqual([50]);
+    // 50th messages update is at 49 messages because MessageTimestampMiddleware
+    // performs one in-place upsert to stamp the initial HumanMessage.
+    expect(await copyLengths(checkpointer, config)).toEqual([49]);
   });
 
   it("reloads the same messages as MessagesValue, with stable ids and parallel tool results in call order", async () => {
@@ -296,7 +298,7 @@ describe("Messages channel", () => {
       const result = (await agent.invoke(go, config)) as { author?: string };
 
       expect(result.author).toBe("me");
-      expect(await copyLengths(checkpointer, config)).toEqual([50]);
+      expect(await copyLengths(checkpointer, config)).toEqual([49]);
     }
   });
 
