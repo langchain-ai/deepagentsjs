@@ -22,7 +22,7 @@
     "langsmith": "^0.14.0",
     "dedent": "^1.7.1",
     "@langchain/langgraph": "^1.4.10",
-    "hono": "^4.0.0",
+    "hono": "^5.0.5",
     "@hono/node-server": "^2.0.1",
     "pg": "^8.13.0",
     "uuid": "^13.0.0",
