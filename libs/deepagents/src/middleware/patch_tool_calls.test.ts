@@ -130,6 +130,7 @@ describe("createPatchToolCallsMiddleware", () => {
       );
       expect(toolMessage).toBeDefined();
       expect(toolMessage?.content).toContain("did not complete");
+      expect(toolMessage?.content).toContain("may or may not have run");
       expect(toolMessage?.name).toBe("read_file");
     });
 
