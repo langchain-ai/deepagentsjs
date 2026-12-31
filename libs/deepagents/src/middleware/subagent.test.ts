@@ -3264,12 +3264,13 @@ describe("middleware override by name", () => {
       expect(
         stack.filter((entry) => entry.name === "SkillsMiddleware"),
       ).toEqual([own]);
-      expect(names("helper").slice(-6)).toEqual([
+      expect(names("helper").slice(-7)).toEqual([
         "Fallback",
         "SkillsMiddleware",
         "PromptCachingMiddleware",
         "CacheBreakpointMiddleware",
         "modelRefusalMiddleware",
+        "GatewayPromptCachingMiddleware",
         "UnsupportedContentMiddleware",
       ]);
       for (const agentName of ["main", "general-purpose"]) {
@@ -3302,12 +3303,13 @@ describe("middleware override by name", () => {
       expect(
         stack.filter((entry) => entry.name === "SkillsMiddleware"),
       ).toEqual([own]);
-      expect(names("forker").slice(-6)).toEqual([
+      expect(names("forker").slice(-7)).toEqual([
         "Fallback",
         "SkillsMiddleware",
         "PromptCachingMiddleware",
         "CacheBreakpointMiddleware",
         "modelRefusalMiddleware",
+        "GatewayPromptCachingMiddleware",
         "UnsupportedContentMiddleware",
       ]);
       for (const agentName of ["main", "general-purpose"]) {
@@ -3341,12 +3343,13 @@ describe("middleware override by name", () => {
       expect(
         stack.filter((entry) => entry.name === "SkillsMiddleware"),
       ).toEqual([own]);
-      expect(names("forker").slice(-6)).toEqual([
+      expect(names("forker").slice(-7)).toEqual([
         "Fallback",
         "SkillsMiddleware",
         "PromptCachingMiddleware",
         "CacheBreakpointMiddleware",
         "modelRefusalMiddleware",
+        "GatewayPromptCachingMiddleware",
         "UnsupportedContentMiddleware",
       ]);
     });

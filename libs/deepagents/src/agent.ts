@@ -35,6 +35,7 @@ import type { FilesystemPermission } from "./permissions/types.js";
 import type { SystemPromptConfig } from "./compat.js";
 import { InteropZodObject } from "@langchain/core/utils/types";
 import { createCacheBreakpointMiddleware } from "./middleware/cache.js";
+import { createGatewayPromptCachingMiddleware } from "./middleware/gateway_prompt_caching.js";
 import { createParentNotifierMiddleware } from "./middleware/parent_notifier.js";
 import { createToolExclusionMiddleware } from "./middleware/tool_exclusion.js";
 import { mergeMiddleware, mergeMiddlewareStack } from "./middleware/utils.js";
@@ -400,8 +401,9 @@ export function createDeepAgent<
               }),
             ]
           : []),
-        // Last, so a spec's `modelFallbackMiddleware` catches refusals first.
+        // Inside the spec's `modelFallbackMiddleware` so it catches refusals.
         modelRefusalMiddleware(),
+        createGatewayPromptCachingMiddleware(),
       ],
     );
 
@@ -562,6 +564,7 @@ export function createDeepAgent<
     ...(interruptOn ? [humanInTheLoopMiddleware({ interruptOn })] : []),
     // In the tail, so a caller's `modelFallbackMiddleware` catches refusals first.
     modelRefusalMiddleware(),
+    createGatewayPromptCachingMiddleware(),
   ];
 
   // A custom skills middleware replaces the tail's by name, so it gets the
