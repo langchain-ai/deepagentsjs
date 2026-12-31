@@ -1486,6 +1486,50 @@ describe("createFilesystemMiddleware", () => {
       expect(shown).toBeLessThan(2000);
     });
 
+    it("read_file fits a very large window to the budget without rebuilding it per line", async () => {
+      const lineCount = 40_000;
+      const lines = Array.from(
+        { length: lineCount },
+        (_, index) => `line ${index} ${"x".repeat(50)}`,
+      );
+      const backend = createMockBackend();
+      backend.read = vi.fn().mockResolvedValue({
+        content: lines.join("\n"),
+        mimeType: "text/plain",
+        totalLines: lineCount,
+        startLine: 1,
+        endLine: lineCount,
+      });
+      const tokenLimit = 5000;
+      const middleware = createFilesystemMiddleware({
+        backend,
+        toolTokenLimitBeforeEvict: tokenLimit,
+      });
+      const readFileTool = middleware.tools!.find(
+        (tool) => tool.name === "read_file",
+      );
+
+      const started = performance.now();
+      const result = await readFileTool!.invoke({
+        file_path: "/large.txt",
+        limit: lineCount,
+      });
+      const elapsedMs = performance.now() - started;
+      const text = (result as any)[0].text as string;
+      const [, header, ...rows] = text.split("\n");
+      const shown = Number(header.match(/next offset (\d+)/)![1]);
+
+      // The per-line rebuild took seconds here; the bound leaves a wide margin.
+      expect(elapsedMs).toBeLessThan(1000);
+      expect(rows).toEqual(lines.slice(0, shown));
+      // The last whole line that fits: the output is within the budget, and
+      // the next line would not have been.
+      expect(text.length).toBeLessThanOrEqual(4 * tokenLimit);
+      expect(text.length + 1 + lines[shown].length).toBeGreaterThan(
+        4 * tokenLimit,
+      );
+    });
+
     it("read_file discloses when a negative offset was clamped to the start of the file", async () => {
       const backend = new StateBackend({
         state: {
