@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   HumanMessage,
+  SystemMessage,
   AIMessage,
   ToolMessage,
   getNotificationMetadata,
@@ -9,7 +10,13 @@ import type { BaseMessage } from "@langchain/core/messages";
 import { fakeModel } from "@langchain/core/testing";
 import { isCommand } from "@langchain/langgraph";
 import { ContextOverflowError } from "@langchain/core/errors";
-import { createAgent } from "langchain";
+import {
+  createAgent,
+  createMiddleware,
+  tool,
+  type ModelRequest,
+} from "langchain";
+import { z } from "zod";
 import {
   createSummarizationMiddleware,
   type SummarizationEvent,
@@ -1567,6 +1574,197 @@ describe("createSummarizationMiddleware", () => {
     });
   });
 
+  describe("agent prompt reuse", () => {
+    const conversation = [
+      new HumanMessage("write an example"),
+      new AIMessage({
+        content: "",
+        tool_calls: [
+          {
+            name: "write_file",
+            id: "write-1",
+            args: { content: "x".repeat(250) },
+          },
+        ],
+      }),
+      new ToolMessage({ content: "saved", tool_call_id: "write-1" }),
+      new AIMessage("example saved"),
+    ];
+    const setupOptions = {
+      trigger: { type: "messages", value: 5 } as const,
+      keep: { type: "messages", value: 1 } as const,
+      summaryPrompt: "SUMMARIZE {conversation}",
+    };
+
+    it("replays the prior tool-bearing prefix privately, including upstream system and tool options", async () => {
+      const write = vi.fn(() => "saved");
+      const writeFile = tool(write, {
+        name: "write_file",
+        description: "Write a file",
+        schema: z.object({ content: z.string() }),
+      });
+      const model = fakeModel()
+        .respond(new AIMessage("first answer"))
+        .respond(new AIMessage("private summary"))
+        .respond(new AIMessage("visible answer"));
+      const bind = vi.spyOn(model, "bindTools");
+      const handleChatModelStart = vi.fn();
+      const injected = createMiddleware({
+        name: "request-settings",
+        wrapModelCall: (request, handler) =>
+          handler({
+            ...request,
+            systemMessage: request.systemMessage.concat(
+              " upstream instructions",
+            ),
+            modelSettings: { temperature: 0 },
+          }),
+      });
+      const agent = createAgent({
+        model,
+        systemPrompt: "Agent instructions",
+        tools: [writeFile],
+        middleware: [
+          injected,
+          createSummarizationMiddleware({
+            ...setupOptions,
+            backend: createMockBackend(),
+            truncateArgsSettings: {
+              trigger: { type: "messages", value: 3 },
+              keep: { type: "messages", value: 2 },
+              maxLength: 60,
+            },
+          }),
+        ],
+      });
+      const first = await agent.invoke({ messages: conversation.slice(0, -1) });
+      const followUp = new HumanMessage("continue");
+      const streamed: string[] = [];
+      for await (const [message] of await agent.stream(
+        { messages: [...first.messages, followUp] },
+        { streamMode: "messages", callbacks: [{ handleChatModelStart }] },
+      )) {
+        streamed.push(message.text);
+      }
+
+      expect(model.callCount).toBe(3);
+      const [prior, summary, reply] = model.calls;
+      expect(summary.messages.slice(0, prior.messages.length)).toEqual(
+        prior.messages,
+      );
+      expect(summary.messages.at(-2)?.text).toBe("continue");
+      expect(summary.messages.at(-1)?.text).toContain(
+        "first 4 conversation messages",
+      );
+      expect(bind).toHaveBeenNthCalledWith(
+        2,
+        [writeFile],
+        expect.objectContaining({ temperature: 0 }),
+      );
+      expect(
+        handleChatModelStart.mock.calls.map((call) => [
+          call[5],
+          call[6]?.lc_source,
+        ]),
+      ).toEqual([
+        [expect.arrayContaining(["nostream"]), "summarization"],
+        [expect.not.arrayContaining(["nostream"]), undefined],
+      ]);
+      expect(reply.messages.at(-2)?.text).toContain("private summary");
+      expect(streamed).toEqual(["visible answer"]);
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      new Error("provider rejected the shared request"),
+      new AIMessage("   "),
+      new AIMessage({
+        content: "incomplete",
+        response_metadata: { normalized_finish_reason: "length" },
+      }),
+      new AIMessage({
+        content: "not a summary",
+        tool_calls: [{ id: "write-2", name: "write_file", args: {} }],
+      }),
+    ])(
+      "retries an unusable continuation with the standalone prompt (%s)",
+      async (unusable) => {
+        const model = fakeModel()
+          .respond(unusable)
+          .respond(new AIMessage("fallback summary"));
+        const middleware = createSummarizationMiddleware({
+          ...setupOptions,
+          backend: createMockBackend(),
+        });
+        const messages = [...conversation, new HumanMessage("continue")];
+        const handler = vi.fn(
+          (_request: { messages: BaseMessage[] }) =>
+            new AIMessage("visible answer"),
+        );
+        await middleware.wrapModelCall!(
+          {
+            model,
+            messages,
+            state: { messages },
+            runtime: {},
+            systemMessage: new SystemMessage("instructions"),
+            systemPrompt: "instructions",
+            tools: [],
+          },
+          handler,
+        );
+        expect(model.callCount).toBe(2);
+        expect(model.calls[0].messages.at(-1)?.text).toMatch(/^Pause the task/);
+        expect(model.calls[1].messages[0].text).toMatch(/^SUMMARIZE/);
+        expect(handler).toHaveBeenCalledOnce();
+        expect(handler.mock.calls[0]?.[0].messages[0].text).toContain(
+          "fallback summary",
+        );
+      },
+    );
+
+    it.each<[string, Partial<ModelRequest>]>([
+      [
+        "structured output",
+        { responseFormat: z.object({ answer: z.string() }) },
+      ],
+      ["required tools", { toolChoice: "required" }],
+      [
+        "provider-specific format",
+        { modelSettings: { response_format: { type: "json_object" } } },
+      ],
+      [
+        "reply would exceed the context window",
+        { modelSettings: { maxTokens: 1024 } },
+      ],
+    ])("skips continuation for %s", async (_, overrides) => {
+      const model = fakeModel().respond(new AIMessage("standalone summary"));
+      vi.spyOn(model, "profile", "get").mockReturnValue({
+        maxInputTokens: 1024,
+      });
+      const middleware = createSummarizationMiddleware({
+        ...setupOptions,
+        backend: createMockBackend(),
+      });
+      const messages = [...conversation, new HumanMessage("continue")];
+      await middleware.wrapModelCall!(
+        {
+          model,
+          messages,
+          state: { messages },
+          runtime: {},
+          systemMessage: new SystemMessage("instructions"),
+          systemPrompt: "instructions",
+          tools: [],
+          ...overrides,
+        },
+        () => new AIMessage("visible answer"),
+      );
+      expect(model.callCount).toBe(1);
+      expect(model.calls[0].messages[0].text).toMatch(/^SUMMARIZE/);
+    });
+  });
+
   describe("streaming", () => {
     it("keeps the summary model's output off the messages stream", async () => {
       const reply = (messages: BaseMessage[]) =>
@@ -1584,6 +1782,7 @@ describe("createSummarizationMiddleware", () => {
           createSummarizationMiddleware({
             backend: createMockBackend(),
             summaryPrompt: "SUMMARIZE {conversation}",
+            reuseAgentPrompt: false,
             trigger: { type: "messages", value: 3 },
             keep: { type: "messages", value: 1 },
           }),
