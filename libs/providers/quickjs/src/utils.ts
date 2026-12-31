@@ -29,6 +29,17 @@ export function collectStrings(obj: unknown): string[] {
 }
 
 /**
+ * Cut text to `limit` characters, ending in a `[truncated N chars]` marker.
+ */
+export function truncateText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const lastCodePoint = text.codePointAt(limit - 1);
+  const end =
+    lastCodePoint !== undefined && lastCodePoint > 0xffff ? limit - 1 : limit;
+  return `${text.slice(0, end)}\n[truncated ${text.length - end} chars]`;
+}
+
+/**
  * Format the result of a REPL evaluation for the agent.
  */
 export function formatReplResult(
@@ -37,13 +48,6 @@ export function formatReplResult(
 ): string {
   const parts: string[] = [];
   const limit = Math.max(0, Math.floor(maxResultChars));
-  const truncate = (text: string) => {
-    if (text.length <= limit) return text;
-    const lastCodePoint = text.codePointAt(limit - 1);
-    const end =
-      lastCodePoint !== undefined && lastCodePoint > 0xffff ? limit - 1 : limit;
-    return `${text.slice(0, end)}\n[truncated ${text.length - end} chars]`;
-  };
 
   if (result.logs.length > 0) {
     parts.push(result.logs.join("\n"));
@@ -58,14 +62,16 @@ export function formatReplResult(
         typeof result.value === "string"
           ? result.value
           : (JSON.stringify(result.value, null, 2) ?? "undefined");
-      parts.push(`→ ${truncate(formatted)}`);
+      parts.push(`→ ${truncateText(formatted, limit)}`);
     }
   } else if (result.error) {
     const errName = result.error.name || "Error";
     const errMsg = result.error.message || "Unknown error";
     const errorText = `${errName}: ${errMsg}`;
     const stack = result.error.stack;
-    parts.push(truncate(stack ? `${errorText}\n${stack}` : errorText));
+    parts.push(
+      truncateText(stack ? `${errorText}\n${stack}` : errorText, limit),
+    );
   }
 
   return parts.join("\n") || "(no output)";

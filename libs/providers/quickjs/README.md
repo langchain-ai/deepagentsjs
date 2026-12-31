@@ -45,22 +45,21 @@ console.log(`Sum: ${fibs.reduce((a, b) => a + b, 0)}`);
 
 ### WASM Sandbox
 
-All code runs inside a QuickJS WASM interpreter. There is no `require`, no `import`, no `fetch`, no filesystem access — only the explicitly bridged helpers (`readFile`, `writeFile`, and optionally `tools.*`).
+All code runs inside a QuickJS WASM interpreter. There is no `require`, no `import`, no `fetch`, and no built-in filesystem access. Use your agent's normal file tools for file reads that need filesystem permissions or approvals.
 
 ### TypeScript Support
 
 LLMs naturally produce TypeScript. An AST-based transform pipeline strips type annotations, interfaces, and generics before evaluation — the model doesn't need to write pure JavaScript.
 
-### Virtual Filesystem
+### Return an inline image
 
-The REPL has `readFile(path)` and `writeFile(path, content)` functions that read from and write to the agent's backend (LangGraph state by default):
+If your REPL code already has an image as base64, return it as the final expression. The model receives an image block rather than a string containing the base64. You can also return an array of image blocks and strings to include labels or captions.
 
 ```typescript
-const raw = await readFile("/data.json");
-const data = JSON.parse(raw);
-const summary = { total: data.items.length };
-await writeFile("/summary.json", JSON.stringify(summary, null, 2));
+["Preview", { type: "image", base64, mime_type: "image/png" }];
 ```
+
+The LangChain form `{ type: "image", data: base64, mimeType: "image/png" }` also works. Your model must support images in tool messages. This feature does not read images from a path, and images are returned inline.
 
 ### Programmatic Tool Calling (PTC)
 
@@ -147,7 +146,6 @@ Creates a middleware that adds the `js_eval` tool to your agent.
 
 ```typescript
 interface QuickJSMiddlewareOptions {
-  backend?: BackendProtocol | BackendFactory; // File I/O backend (default: StateBackend)
   ptc?: boolean | string[] | { include: string[] } | { exclude: string[] }; // PTC config
   memoryLimitBytes?: number; // Default: 50MB
   maxStackSizeBytes?: number; // Default: 320KB
@@ -164,7 +162,6 @@ The underlying session class. Usually you don't interact with this directly — 
 ReplSession.getOrCreate(id, options?)  // Get or create a session
 ReplSession.get(id)                    // Look up existing session
 session.eval(code, timeoutMs)          // Execute code
-session.flushWrites(backend)           // Persist buffered file writes
 session.toJSON() / ReplSession.fromJSON(data)  // Serialization
 ```
 
