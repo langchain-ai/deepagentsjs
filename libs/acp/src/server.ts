@@ -501,11 +501,6 @@ export class DeepAgentsServer {
       this.createAgent(agentName);
     }
 
-    const acpBackend = this.acpBackends.get(agentName);
-    if (acpBackend) {
-      acpBackend.setSessionId(sessionId);
-    }
-
     this.log("Created session:", sessionId, "for agent:", agentName);
 
     const response = {
@@ -557,11 +552,6 @@ export class DeepAgentsServer {
       mode: session.mode,
     });
     session.lastActivityAt = new Date();
-
-    const acpBackend = this.acpBackends.get(session.agentName);
-    if (acpBackend) {
-      acpBackend.setSessionId(sessionId);
-    }
 
     await this.replaySessionHistory(session, conn);
 
@@ -735,13 +725,18 @@ export class DeepAgentsServer {
       permissionQueue: Promise.resolve(),
     };
     this.activePrompts.set(session.threadId, prompt);
-    try {
-      return await this.consumeAgentStream({
+    const acpBackend = this.acpBackends.get(session.agentName);
+    const runStream = () =>
+      this.consumeAgentStream({
         agent,
         humanMessage,
         prompt,
         config,
       });
+    try {
+      return acpBackend
+        ? await acpBackend.runWithSession(session.id, runStream)
+        : await runStream();
     } finally {
       if (this.activePrompts.get(session.threadId) === prompt) {
         this.activePrompts.delete(session.threadId);

@@ -6,6 +6,7 @@
  * Falls back to local filesystem for operations ACP doesn't support.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentSideConnection } from "@agentclientprotocol/sdk";
 import {
   FilesystemBackend,
@@ -21,6 +22,7 @@ import {
 export class ACPFilesystemBackend extends FilesystemBackend {
   private conn: AgentSideConnection;
   private currentSessionId: string | null = null;
+  private sessionStorage = new AsyncLocalStorage<string>();
 
   constructor(options: { conn: AgentSideConnection; rootDir: string }) {
     // virtualMode confines all path resolution to rootDir: tool paths are
@@ -34,6 +36,19 @@ export class ACPFilesystemBackend extends FilesystemBackend {
 
   setSessionId(sessionId: string): void {
     this.currentSessionId = sessionId;
+  }
+
+  /**
+   * Run an async or sync callback with an isolated ACP sessionId bound via
+   * AsyncLocalStorage, preventing concurrent sessions from overwriting each
+   * other's sessionId.
+   */
+  runWithSession<T>(sessionId: string, fn: () => T): T {
+    return this.sessionStorage.run(sessionId, fn);
+  }
+
+  private getSessionId(): string | null {
+    return this.sessionStorage.getStore() ?? this.currentSessionId;
   }
 
   // Map an incoming (virtual) tool path to the real absolute path the ACP
@@ -51,14 +66,15 @@ export class ACPFilesystemBackend extends FilesystemBackend {
     offset?: number,
     limit?: number,
   ): Promise<ReadResult> {
-    if (!this.currentSessionId) {
+    const sessionId = this.getSessionId();
+    if (!sessionId) {
       return super.read(filePath, offset, limit);
     }
 
     const absPath = this.resolveAbsPath(filePath);
     try {
       const result = await this.conn.readTextFile({
-        sessionId: this.currentSessionId,
+        sessionId,
         path: absPath,
       } as any);
 
@@ -105,14 +121,15 @@ export class ACPFilesystemBackend extends FilesystemBackend {
    * Falls back to local filesystem if ACP write fails.
    */
   async write(filePath: string, content: string): Promise<WriteResult> {
-    if (!this.currentSessionId) {
+    const sessionId = this.getSessionId();
+    if (!sessionId) {
       return super.write(filePath, content);
     }
 
     const absPath = this.resolveAbsPath(filePath);
     try {
       await this.conn.writeTextFile({
-        sessionId: this.currentSessionId,
+        sessionId,
         path: absPath,
         content,
       } as any);

@@ -24,8 +24,15 @@ vi.mock("deepagents", () => {
       this.rootDir = options.rootDir;
     }
     ls = vi.fn();
-    read = vi.fn();
-    write = vi.fn();
+    async read(_filePath: string, _offset?: number, _limit?: number) {
+      return { content: "" };
+    }
+    async write(filePath: string, _content: string) {
+      return { path: filePath, filesUpdate: null };
+    }
+    resolvePath(filePath: string) {
+      return `${this.rootDir}/${filePath.replace(/^\//, "")}`;
+    }
     edit = vi.fn();
     grep = vi.fn();
     glob = vi.fn();
@@ -1769,5 +1776,185 @@ describe("Session History Replay", () => {
 
     expect(result.modes).toBeDefined();
     expect(result.modes.availableModes).toBeDefined();
+  });
+});
+
+describe("ACPFilesystemBackend session isolation across concurrent sessions", () => {
+  it("should route file ops to sessionA even after sessionB is created or loaded", async () => {
+    const server = new DeepAgentsServer({
+      agents: { name: "test-agent" },
+    });
+
+    const mockConn = {
+      sessionUpdate: vi.fn().mockResolvedValue(undefined),
+      readTextFile: vi.fn().mockResolvedValue({ text: "content" }),
+      writeTextFile: vi.fn().mockResolvedValue({}),
+    };
+
+    const serverAny = server as unknown as {
+      connection: typeof mockConn;
+      clientCapabilities: {
+        fsReadTextFile: boolean;
+        fsWriteTextFile: boolean;
+      };
+      acpBackends: Map<
+        string,
+        {
+          read: (p: string) => Promise<unknown>;
+          write: (p: string, c: string) => Promise<unknown>;
+        }
+      >;
+      agents: Map<
+        string,
+        { stream: () => AsyncGenerator<Record<string, unknown>> }
+      >;
+      handleNewSession: (
+        params: Record<string, unknown>,
+        conn: unknown,
+      ) => Promise<{ sessionId: string }>;
+      handleLoadSession: (
+        params: Record<string, unknown>,
+        conn: unknown,
+      ) => Promise<unknown>;
+      handlePrompt: (
+        params: Record<string, unknown>,
+        conn: unknown,
+      ) => Promise<{ stopReason: string }>;
+    };
+
+    serverAny.connection = mockConn;
+    serverAny.clientCapabilities = {
+      fsReadTextFile: true,
+      fsWriteTextFile: true,
+    };
+
+    const { sessionId: sessionA } = await serverAny.handleNewSession(
+      {},
+      mockConn,
+    );
+    const { sessionId: sessionB } = await serverAny.handleNewSession(
+      {},
+      mockConn,
+    );
+    await serverAny.handleLoadSession({ sessionId: sessionB }, mockConn);
+
+    const acpBackend = serverAny.acpBackends.get("test-agent")!;
+    expect(acpBackend).toBeDefined();
+
+    serverAny.agents.set("test-agent", {
+      async *stream() {
+        await acpBackend.read("/notes.txt");
+        await acpBackend.write("/notes.txt", "updated");
+        yield { messages: [] };
+      },
+    });
+
+    await serverAny.handlePrompt(
+      { sessionId: sessionA, prompt: [{ type: "text", text: "edit notes" }] },
+      mockConn,
+    );
+
+    expect(mockConn.readTextFile).toHaveBeenCalledTimes(1);
+    expect(mockConn.readTextFile.mock.calls[0][0].sessionId).toBe(sessionA);
+    expect(mockConn.writeTextFile).toHaveBeenCalledTimes(1);
+    expect(mockConn.writeTextFile.mock.calls[0][0].sessionId).toBe(sessionA);
+  });
+
+  it("should isolate sessionIds across concurrent prompts on the same agent", async () => {
+    const server = new DeepAgentsServer({
+      agents: { name: "test-agent" },
+    });
+
+    const mockConn = {
+      sessionUpdate: vi.fn().mockResolvedValue(undefined),
+      readTextFile: vi.fn().mockResolvedValue({ text: "content" }),
+      writeTextFile: vi.fn().mockResolvedValue({}),
+    };
+
+    const serverAny = server as unknown as {
+      connection: typeof mockConn;
+      clientCapabilities: {
+        fsReadTextFile: boolean;
+        fsWriteTextFile: boolean;
+      };
+      acpBackends: Map<
+        string,
+        {
+          read: (p: string) => Promise<unknown>;
+          write: (p: string, c: string) => Promise<unknown>;
+        }
+      >;
+      agents: Map<
+        string,
+        {
+          stream: (input: {
+            messages: { content: string }[];
+          }) => AsyncGenerator<Record<string, unknown>>;
+        }
+      >;
+      handleNewSession: (
+        params: Record<string, unknown>,
+        conn: unknown,
+      ) => Promise<{ sessionId: string }>;
+      handlePrompt: (
+        params: Record<string, unknown>,
+        conn: unknown,
+      ) => Promise<{ stopReason: string }>;
+    };
+
+    serverAny.connection = mockConn;
+    serverAny.clientCapabilities = {
+      fsReadTextFile: true,
+      fsWriteTextFile: true,
+    };
+
+    const { sessionId: sessionA } = await serverAny.handleNewSession(
+      {},
+      mockConn,
+    );
+    const { sessionId: sessionB } = await serverAny.handleNewSession(
+      {},
+      mockConn,
+    );
+    const acpBackend = serverAny.acpBackends.get("test-agent")!;
+
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+
+    serverAny.agents.set("test-agent", {
+      async *stream(input) {
+        const label = String(input.messages[0]?.content ?? "");
+        if (label === "from-A") {
+          await gateA;
+          await acpBackend.read("/a.txt");
+        } else {
+          await acpBackend.read("/b.txt");
+          releaseA();
+        }
+        yield { messages: [] };
+      },
+    });
+
+    await Promise.all([
+      serverAny.handlePrompt(
+        { sessionId: sessionA, prompt: [{ type: "text", text: "from-A" }] },
+        mockConn,
+      ),
+      serverAny.handlePrompt(
+        { sessionId: sessionB, prompt: [{ type: "text", text: "from-B" }] },
+        mockConn,
+      ),
+    ]);
+
+    const callsByPath = new Map(
+      mockConn.readTextFile.mock.calls.map((c: any) => [
+        c[0].path.endsWith("a.txt") ? "a.txt" : "b.txt",
+        c[0].sessionId,
+      ]),
+    );
+    expect(callsByPath.get("a.txt")).toBe(sessionA);
+    expect(callsByPath.get("b.txt")).toBe(sessionB);
   });
 });
