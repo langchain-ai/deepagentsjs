@@ -16,6 +16,7 @@ import {
   isTextMimeType,
   adaptBackendProtocol,
   TOOL_RESULT_TOKEN_LIMIT,
+  TRUNCATION_GUIDANCE,
   createFileData,
   adaptSandboxProtocol,
   grepMatchesFromFiles,
@@ -380,6 +381,33 @@ describe("truncateIfTooLong", () => {
     const result = truncateIfTooLong(input);
     expect(result.length).toBeLessThan(input.length);
     expect(result).toContain("truncated");
+  });
+
+  it("keeps the longest whole-entry prefix that fits with the notice", () => {
+    const long = "x".repeat(200);
+    const input = [...Array(1000).fill(long), ...Array(9000).fill("short")];
+    const result = truncateIfTooLong(input) as string[];
+    const budget = TOOL_RESULT_TOKEN_LIMIT * 4;
+    const kept = Math.floor(
+      (budget - TRUNCATION_GUIDANCE.length) / (long.length + 1),
+    );
+    expect(result).toEqual([...input.slice(0, kept), TRUNCATION_GUIDANCE]);
+    expect(result.join("\n").length).toBeLessThanOrEqual(budget);
+  });
+
+  it("counts separators but reserves no notice for an exact fit", () => {
+    const budget = TOOL_RESULT_TOKEN_LIMIT * 4;
+    const exact = ["a", "b".repeat(budget - 2)];
+    expect(truncateIfTooLong(exact)).toEqual(exact);
+    expect(truncateIfTooLong(["a", "b".repeat(budget - 1)])).toEqual([
+      "a",
+      TRUNCATION_GUIDANCE,
+    ]);
+  });
+
+  it("returns only the notice when the first entry cannot fit", () => {
+    const input = ["x".repeat(TOOL_RESULT_TOKEN_LIMIT * 4), "a"];
+    expect(truncateIfTooLong(input)).toEqual([TRUNCATION_GUIDANCE]);
   });
 
   it("should truncate long arrays", () => {

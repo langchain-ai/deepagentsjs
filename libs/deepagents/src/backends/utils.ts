@@ -550,12 +550,18 @@ export function truncateIfTooLong(
   result: string[] | string,
 ): string[] | string {
   if (Array.isArray(result)) {
-    const totalChars = result.reduce((sum, item) => sum + item.length, 0);
-    if (totalChars > TOOL_RESULT_TOKEN_LIMIT * 4) {
-      const truncateAt = Math.floor(
-        (result.length * TOOL_RESULT_TOKEN_LIMIT * 4) / totalChars,
-      );
-      return [...result.slice(0, truncateAt), TRUNCATION_GUIDANCE];
+    // ls and glob join entries with newlines. Track the longest complete
+    // prefix that leaves room for the notice, but only trim on overflow.
+    const maxChars = TOOL_RESULT_TOKEN_LIMIT * 4;
+    const prefixLimit = maxChars - TRUNCATION_GUIDANCE.length - 1;
+    let chars = 0;
+    let keep = 0;
+    for (const [index, item] of result.entries()) {
+      chars += item.length + (index === 0 ? 0 : 1);
+      if (chars > maxChars) {
+        return [...result.slice(0, keep), TRUNCATION_GUIDANCE];
+      }
+      if (chars <= prefixLimit) keep++;
     }
     return result;
   }
