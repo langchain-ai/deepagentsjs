@@ -96,6 +96,7 @@ describe("createCodeInterpreterMiddleware", () => {
       expect(text).toContain("`eval`");
       expect(text).toContain("5s per call");
       expect(text).toContain("64 MB total");
+      expect(text).toContain("Each is capped at 40,000 characters");
       expect(text).not.toContain("async readFile");
       expect(text).not.toContain("async writeFile");
       // With no PTC tools exposed, the REPL prompt should not reference the
@@ -125,6 +126,33 @@ describe("createCodeInterpreterMiddleware", () => {
       expect(req.systemMessage.text).not.toContain("### Interpreter");
     });
   });
+
+  it.each([
+    [undefined, 40_000],
+    [10, 10],
+  ])(
+    "caps eval results and console output with maxResultChars=%s",
+    async (maxResultChars, limit) => {
+      const middleware = createCodeInterpreterMiddleware({ maxResultChars });
+      const evalTool = middleware.tools?.find((entry) => entry.name === "eval");
+      if (!evalTool?.invoke) throw new Error("Missing eval tool");
+      const content = await evalTool.invoke({
+        code: `console.log("x".repeat(${limit + 2})); "y".repeat(${limit + 2})`,
+      });
+      expect(
+        String(content)
+          .split("\n")
+          .map((line) => line.length),
+      ).toEqual([
+        limit,
+        "[truncated 3 chars]".length,
+        limit + "→ ".length,
+        "[truncated 2 chars]".length,
+      ]);
+      expect(content).toContain("[truncated 3 chars]");
+      expect(content).toContain("[truncated 2 chars]");
+    },
+  );
 
   describe("execution timeout", () => {
     const SPIN = "let i = 0; while (i < 5_000_000) { i++ } i";
