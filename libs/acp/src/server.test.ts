@@ -636,6 +636,11 @@ describe("Slash Commands", () => {
         params: Record<string, unknown>,
         conn: unknown,
       ) => Promise<{ stopReason: string }>;
+      requestToolPermission: (
+        session: SessionState,
+        conn: unknown,
+        toolCall: ToolCallInfo,
+      ) => Promise<"allow" | "reject" | "cancelled">;
       sessions: Map<string, SessionState>;
     };
 
@@ -693,6 +698,41 @@ describe("Slash Commands", () => {
 
     expect(session.messages).toEqual([]);
     expect(session.threadId).not.toBe(originalThreadId);
+  });
+
+  it("should clear cached permission decisions via /clear command", async () => {
+    const { serverAny } = createServerAndSession();
+    const mockConn = {
+      sessionUpdate: vi.fn().mockResolvedValue(undefined),
+      requestPermission: vi.fn().mockResolvedValue({
+        outcome: { outcome: "selected", optionId: "allow-always" },
+      }),
+    };
+
+    const { sessionId } = await serverAny.handleNewSession({}, mockConn);
+    const session = serverAny.sessions.get(sessionId)!;
+    const toolCall: ToolCallInfo = {
+      id: "call_clear_1",
+      name: "write_file",
+      args: { file_path: "notes.txt", content: "hello" },
+      status: "pending",
+    };
+
+    expect(
+      await serverAny.requestToolPermission(session, mockConn, toolCall),
+    ).toBe("allow");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(1);
+
+    await serverAny.handlePrompt(
+      { sessionId, prompt: [{ type: "text", text: "/clear" }] },
+      mockConn,
+    );
+
+    expect(session.permissionDecisions?.size ?? 0).toBe(0);
+    expect(
+      await serverAny.requestToolPermission(session, mockConn, toolCall),
+    ).toBe("allow");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(2);
   });
 
   it("should show status via /status command", async () => {
@@ -1248,6 +1288,136 @@ describe("Human-in-the-Loop (Permission Requests)", () => {
     };
     await serverAny.requestToolPermission(session, mockConn, differentTool);
 
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it("should scope allow-always per file target for file tools", async () => {
+    const { serverAny } = createServerWithSession();
+    const mockConn = {
+      sessionUpdate: vi.fn().mockResolvedValue(undefined),
+      requestPermission: vi
+        .fn()
+        .mockResolvedValueOnce({
+          outcome: { outcome: "selected", optionId: "allow-always" },
+        })
+        .mockResolvedValueOnce({
+          outcome: { outcome: "selected", optionId: "reject-once" },
+        }),
+    };
+
+    const { sessionId } = await serverAny.handleNewSession({}, mockConn);
+    const session = serverAny.sessions.get(sessionId)!;
+
+    // Approve allow-always for notes.txt
+    const res1 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_w1",
+      name: "write_file",
+      args: { file_path: "notes.txt", content: "v1" },
+      status: "pending",
+    });
+    expect(res1).toBe("allow");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(1);
+
+    // Writing updated content to the same file reuses the cached allow-always
+    const res2 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_w2",
+      name: "write_file",
+      args: { file_path: "notes.txt", content: "v2" },
+      status: "pending",
+    });
+    expect(res2).toBe("allow");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(1);
+
+    // Writing to a different file must prompt again
+    const res3 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_w3",
+      name: "write_file",
+      args: { file_path: "/etc/passwd", content: "bad" },
+      status: "pending",
+    });
+    expect(res3).toBe("reject");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it("should scope allow-always per command for execute tools", async () => {
+    const { serverAny } = createServerWithSession();
+    const mockConn = {
+      sessionUpdate: vi.fn().mockResolvedValue(undefined),
+      requestPermission: vi
+        .fn()
+        .mockResolvedValueOnce({
+          outcome: { outcome: "selected", optionId: "allow-always" },
+        })
+        .mockResolvedValueOnce({
+          outcome: { outcome: "selected", optionId: "reject-once" },
+        }),
+    };
+
+    const { sessionId } = await serverAny.handleNewSession({}, mockConn);
+    const session = serverAny.sessions.get(sessionId)!;
+
+    const res1 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_e1",
+      name: "execute",
+      args: { command: "echo hi" },
+      status: "pending",
+    });
+    expect(res1).toBe("allow");
+
+    // Identical command reuses cache
+    const res2 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_e2",
+      name: "execute",
+      args: { command: "echo hi" },
+      status: "pending",
+    });
+    expect(res2).toBe("allow");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(1);
+
+    // Different command must prompt again
+    const res3 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_e3",
+      name: "execute",
+      args: { command: "rm -rf /" },
+      status: "pending",
+    });
+    expect(res3).toBe("reject");
+    expect(mockConn.requestPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it("should scope reject-always per target", async () => {
+    const { serverAny } = createServerWithSession();
+    const mockConn = {
+      sessionUpdate: vi.fn().mockResolvedValue(undefined),
+      requestPermission: vi
+        .fn()
+        .mockResolvedValueOnce({
+          outcome: { outcome: "selected", optionId: "reject-always" },
+        })
+        .mockResolvedValueOnce({
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        }),
+    };
+
+    const { sessionId } = await serverAny.handleNewSession({}, mockConn);
+    const session = serverAny.sessions.get(sessionId)!;
+
+    const res1 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_r1",
+      name: "write_file",
+      args: { file_path: ".env", content: "SECRET=1" },
+      status: "pending",
+    });
+    expect(res1).toBe("reject");
+
+    // Different target must still prompt
+    const res2 = await serverAny.requestToolPermission(session, mockConn, {
+      id: "call_r2",
+      name: "write_file",
+      args: { file_path: "notes.txt", content: "ok" },
+      status: "pending",
+    });
+    expect(res2).toBe("allow");
     expect(mockConn.requestPermission).toHaveBeenCalledTimes(2);
   });
 });
