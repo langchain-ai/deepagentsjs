@@ -33,6 +33,8 @@ const DIGEST_RE = /^[0-9a-f]{64}$/;
 
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
+const IMAGE_DATA_URL_PREFIX_RE = /^data:image\/[\w.+-]+;base64,/i;
+
 type Block = Record<string, unknown> & { type: string };
 
 /** Whether `reference` is a well-formed digest string. */
@@ -73,6 +75,25 @@ function withoutRef(block: Block): Block {
 
 function isValidBase64(value: string): boolean {
   return value.length > 0 && value.length % 4 === 0 && BASE64_RE.test(value);
+}
+
+function imageDataUrl(
+  block: Block,
+): { header: string; payload: string } | undefined {
+  if (block.type !== "image_url") return;
+  const image = block.image_url;
+  const url = isRecord(image) ? image.url : image;
+  if (typeof url !== "string") return;
+  const header = IMAGE_DATA_URL_PREFIX_RE.exec(url)?.[0];
+  return header === undefined
+    ? undefined
+    : { header, payload: url.slice(header.length) };
+}
+
+/** Replace only the URL so providers still see the original raw block shape and detail. */
+function withImageUrl(block: Block, url: string): Block {
+  const image = block.image_url;
+  return { ...block, image_url: isRecord(image) ? { ...image, url } : url };
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -147,7 +168,7 @@ function pendingBlobs(
     if (!blocks) continue;
     for (const block of blocks) {
       if (block == null || typeof block !== "object") continue;
-      const payload = block.data;
+      const payload = imageDataUrl(block)?.payload ?? block.data;
       if (
         typeof payload !== "string" ||
         pending.has(payload) ||
@@ -177,6 +198,14 @@ function stubMessages(
 
     let changed = false;
     const newContent = blocks.map((block) => {
+      if (!isRecord(block)) return block;
+      const image = imageDataUrl(block);
+      if (image) {
+        const digest = digests.get(image.payload);
+        if (digest === undefined) return block;
+        changed = true;
+        return withRef(withImageUrl(block, image.header), digest);
+      }
       const digest =
         typeof block.data === "string" ? digests.get(block.data) : undefined;
       if (digest === undefined) return block;
@@ -448,7 +477,11 @@ function restorePayloads(
     if (payload === undefined) {
       return { type: "text", text: MISSING_BLOB_TEXT };
     }
-    return { ...withoutRef(block), data: payload };
+    const restored = withoutRef(block);
+    const image = imageDataUrl(restored);
+    if (image?.payload === "")
+      return withImageUrl(restored, image.header + payload);
+    return { ...restored, data: payload };
   };
 
   return messages.map((message) => {
