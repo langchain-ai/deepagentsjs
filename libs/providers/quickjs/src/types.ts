@@ -10,6 +10,10 @@ export interface CodeInterpreterMiddlewareOptions {
    * Array of tools to expose; strings are resolved from agent tools, instances
    * are injected directly without needing to be registered on the agent.
    *
+   * Code can call tools by their camelCase or original names. Only camelCase
+   * names are listed, and tools with `extras.defer_loading: true` are omitted
+   * from the API reference and `Object.keys(tools)` but remain callable.
+   *
    * Omit to disable PTC entirely (default).
    */
   ptc?: (string | StructuredToolInterface)[];

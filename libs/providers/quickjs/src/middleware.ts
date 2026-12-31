@@ -40,6 +40,7 @@ import {
 } from "./utils.js";
 import { validateResponseSchema } from "./subagent-dispatch.js";
 import { unwrapToolEnvelope } from "./coerce.js";
+import { createPtcCatalog, type PtcCatalog } from "./ptc.js";
 
 /**
  * These type-only imports are required for TypeScript's type inference to work
@@ -307,9 +308,14 @@ function renderReplSystemPrompt(opts: {
   timeout: number | null;
   memoryLimitMb: number;
   hasPtc: boolean;
+  hasListedPtc: boolean;
+  hasDeferredPtc: boolean;
 }): string {
+  const toolSearch = opts.hasDeferredPtc
+    ? " You can also call a tool by its exact name from tool search."
+    : "";
   const sideEffects = opts.hasPtc
-    ? " External side effects from inside the REPL are reachable only via the `tools.*` namespace documented below."
+    ? ` External side effects from inside the REPL are reachable only via the \`tools.*\` namespace${opts.hasListedPtc ? " documented below" : ""}.${toolSearch}`
     : " The REPL is pure computation; do any filesystem or other I/O with your normal tools, outside this tool.";
   const timeoutLine =
     opts.timeout === null ? "" : `Timeout: ${opts.timeout}s per call. `;
@@ -325,6 +331,24 @@ function renderReplSystemPrompt(opts: {
   `;
 }
 
+// Compiling a schema to TypeScript is slow, and the prompt is rebuilt on every
+// model call, so each tool's signature is compiled once.
+const ptcSignatures = new WeakMap<StructuredToolInterface, Promise<string>>();
+
+function ptcSignature(t: StructuredToolInterface): Promise<string> {
+  let signature = ptcSignatures.get(t);
+  if (!signature) {
+    const jsonSchema = t.schema ? safeToJsonSchema(t.schema) : undefined;
+    signature = toolToTypeSignature(
+      toCamelCase(t.name),
+      t.description,
+      jsonSchema,
+    );
+    ptcSignatures.set(t, signature);
+  }
+  return signature;
+}
+
 /**
  * Generate the PTC API Reference section for the system prompt.
  */
@@ -333,16 +357,7 @@ export async function generatePtcPrompt(
 ): Promise<string> {
   if (tools.length === 0) return "";
 
-  const signatures = await Promise.all(
-    tools.map((t) => {
-      const jsonSchema = t.schema ? safeToJsonSchema(t.schema) : undefined;
-      return toolToTypeSignature(
-        toCamelCase(t.name),
-        t.description,
-        jsonSchema,
-      );
-    }),
-  );
+  const signatures = await Promise.all(tools.map(ptcSignature));
 
   return dedent`
 
@@ -445,8 +460,7 @@ export function createCodeInterpreterMiddleware(
 
   const middlewareId = crypto.randomUUID();
 
-  let cachedPtcPrompt: string | null = null;
-  let ptcTools: StructuredToolInterface[] = [];
+  const ptcBySession = new Map<string, PtcCatalog>();
   let taskTool: StructuredToolInterface | null = null;
 
   function filterToolsForPtc(
@@ -454,9 +468,8 @@ export function createCodeInterpreterMiddleware(
   ): StructuredToolInterface[] {
     if (!ptc) return [];
 
-    const candidates = allTools.filter((t) => t.name !== toolName);
-
-    return resolveToolList(ptc, candidates);
+    const candidates = allTools.filter((t) => typeof t.invoke === "function");
+    return resolveToolList(ptc, candidates).filter((t) => t.name !== toolName);
   }
 
   function findTaskTool(
@@ -517,7 +530,7 @@ export function createCodeInterpreterMiddleware(
 
   const evalTool = tool(
     async (input, config: LangGraphRunnableConfig) => {
-      const threadId = config.configurable?.thread_id || DEFAULT_SESSION_ID;
+      const threadId = config.configurable?.thread_id ?? DEFAULT_SESSION_ID;
       const sessionKey = `${threadId}:${middlewareId}`;
 
       // Evals on a session run one at a time, so one from a subagent that this
@@ -538,7 +551,6 @@ export function createCodeInterpreterMiddleware(
         memoryLimitBytes,
         maxStackSizeBytes,
         maxPtcCalls,
-        tools: ptcTools,
         maxResultChars,
         captureConsole,
         sessionId: threadId,
@@ -557,7 +569,11 @@ export function createCodeInterpreterMiddleware(
         );
       }
 
-      const result = await session.eval(input.code, timeoutMs ?? -1);
+      const result = await session.eval(
+        input.code,
+        timeoutMs ?? -1,
+        ptcBySession.get(sessionKey),
+      );
       return formatReplResult(result);
     },
     {
@@ -584,15 +600,27 @@ export function createCodeInterpreterMiddleware(
     tools: [evalTool],
     wrapModelCall: async (request, handler) => {
       const agentTools = (request.tools || []) as StructuredToolInterface[];
-      ptcTools = filterToolsForPtc(agentTools);
+      const threadId =
+        request.runtime.configurable?.thread_id ?? DEFAULT_SESSION_ID;
+      const sessionKey = `${threadId}:${middlewareId}`;
+      const deferred = new Set(
+        agentTools
+          .filter((t) => t.extras?.defer_loading === true)
+          .map((t) => t.name),
+      );
+      const ptcCatalog = createPtcCatalog(
+        filterToolsForPtc(agentTools),
+        deferred,
+      );
+      if (ptc) ptcBySession.set(sessionKey, ptcCatalog);
 
       if (!taskTool && subagents) {
         taskTool = findTaskTool(agentTools);
       }
 
-      if (ptcTools.length > 0 && !cachedPtcPrompt) {
-        cachedPtcPrompt = await generatePtcPrompt(ptcTools);
-      }
+      const ptcPrompt = await generatePtcPrompt([
+        ...ptcCatalog.listed.values(),
+      ]);
 
       const baseSystemPrompt =
         customSystemPrompt ||
@@ -600,7 +628,9 @@ export function createCodeInterpreterMiddleware(
           toolName,
           timeout: timeoutMs === null ? null : timeoutMs / 1000,
           memoryLimitMb: Math.floor(memoryLimitBytes / (1024 * 1024)),
-          hasPtc: ptcTools.length > 0,
+          hasPtc: ptcCatalog.tools.size > 0,
+          hasListedPtc: ptcCatalog.listed.size > 0,
+          hasDeferredPtc: ptcCatalog.tools.size > ptcCatalog.listed.size,
         });
 
       const subagentPrompt =
@@ -611,12 +641,13 @@ export function createCodeInterpreterMiddleware(
       const systemMessage = request.systemMessage
         .concat(baseSystemPrompt)
         .concat(subagentPrompt)
-        .concat(cachedPtcPrompt || "");
+        .concat(ptcPrompt);
       return handler({ ...request, systemMessage });
     },
     afterAgent: async (_state, runtime) => {
       const threadId = runtime.configurable?.thread_id ?? DEFAULT_SESSION_ID;
       const sessionKey = `${threadId}:${middlewareId}`;
+      ptcBySession.delete(sessionKey);
       ReplSession.deleteSession(sessionKey);
     },
   });
