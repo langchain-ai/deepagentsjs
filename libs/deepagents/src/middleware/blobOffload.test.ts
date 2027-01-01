@@ -625,4 +625,55 @@ describe("hydrateMessages", () => {
       { type: "image", mimeType: "image/png", data: PNG_BASE64 },
     ]);
   });
+
+  it("preserves timestamp through offload and hydration for ToolMessage, HumanMessage, and AIMessage", async () => {
+    const backend = fakeBackend();
+    const cache = new Map<string, string>();
+    const tsTool = "2026-12-29T18:59:00.000Z";
+    const tsHuman = "2026-12-29T18:58:00.000Z";
+    const tsAi = "2026-12-29T18:58:30.000Z";
+
+    const imageBlock = {
+      type: "image",
+      mimeType: "image/png",
+      data: PNG_BASE64,
+    };
+    const toolMsg = toolResult(imageBlock);
+    toolMsg.response_metadata.created_at = tsTool;
+    const humanMsg = new HumanMessage({
+      id: "h-blob",
+      content: [imageBlock as never],
+      response_metadata: { created_at: tsHuman },
+    });
+    const aiMsg = new AIMessage({
+      id: "a-blob",
+      content: [imageBlock as never],
+      response_metadata: { created_at: tsAi },
+    });
+
+    const offloaded = await offloadMessages(
+      [toolMsg, humanMsg, aiMsg],
+      backend,
+      "/blobs",
+      cache,
+    );
+
+    expect((offloaded[0] as ToolMessage).response_metadata.created_at).toBe(
+      tsTool,
+    );
+    expect((offloaded[1] as HumanMessage).response_metadata.created_at).toBe(
+      tsHuman,
+    );
+    expect((offloaded[2] as AIMessage).response_metadata.created_at).toBe(tsAi);
+
+    const hydrated = await hydrateMessages(offloaded, backend, "/blobs", cache);
+
+    expect((hydrated[0] as ToolMessage).response_metadata.created_at).toBe(
+      tsTool,
+    );
+    expect((hydrated[1] as HumanMessage).response_metadata.created_at).toBe(
+      tsHuman,
+    );
+    expect((hydrated[2] as AIMessage).response_metadata.created_at).toBe(tsAi);
+  });
 });

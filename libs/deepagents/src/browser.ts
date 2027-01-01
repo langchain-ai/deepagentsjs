@@ -90,6 +90,11 @@ export {
   GENERAL_PURPOSE_SUBAGENT,
   DEFAULT_GENERAL_PURPOSE_DESCRIPTION,
   DEFAULT_SUBAGENT_PROMPT,
+  // Message timestamp middleware
+  createMessageTimestampMiddleware,
+  formatTurnContextTag,
+  getMessageTimestamp,
+  type MessageTimestampMiddlewareOptions,
   // Other middleware types
   type FilesystemMiddlewareOptions,
   type FsToolName,
