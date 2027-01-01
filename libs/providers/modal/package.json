@@ -37,7 +37,7 @@
   },
   "homepage": "https://github.com/langchain-ai/deepagentsjs#readme",
   "dependencies": {
-    "modal": "^0.11.1"
+    "modal": "^0.12.1"
   },
   "peerDependencies": {
     "deepagents": ">=1.13.4-rc.0"
