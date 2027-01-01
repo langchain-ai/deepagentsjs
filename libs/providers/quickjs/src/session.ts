@@ -579,6 +579,17 @@ export class ReplSession {
   }
 
   /**
+   * Dispose and remove every session whose key starts with `prefix`.
+   */
+  static deleteSessionsWithPrefix(prefix: string): void {
+    for (const [key, session] of ReplSession.sessions) {
+      if (key.startsWith(prefix)) {
+        session.dispose();
+      }
+    }
+  }
+
+  /**
    * Dispose and remove the session with the given key, if it exists.
    */
   static deleteSession(key: string): void {
