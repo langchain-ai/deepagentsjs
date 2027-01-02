@@ -1515,6 +1515,92 @@ describe("Tool permission gate (runs before the tool)", () => {
     };
     expect(params.middleware[0].name).toBe("ACPToolPermissionMiddleware");
   });
+
+  it("refuses mutating and execution tools in plan and ask modes without prompting", async () => {
+    const requestPermission = vi.fn().mockResolvedValue({
+      outcome: { outcome: "selected", optionId: "allow-once" },
+    });
+    const { middleware, prompt } = await setup(requestPermission);
+    const handler = vi.fn().mockResolvedValue(toolResult);
+    const makeReq = (id: string, name: string) => ({
+      toolCall: { id, name, args: {} },
+      runtime: { configurable: { thread_id: prompt.session.threadId } },
+    });
+
+    prompt.session.mode = "plan";
+    for (const blocked of ["write_file", "edit_file", "execute", "task"]) {
+      const res = (await middleware.wrapToolCall(
+        makeReq(`plan_${blocked}`, blocked),
+        handler,
+      )) as { status: string; content: string };
+      expect(res.status).toBe("error");
+      expect(res.content).toContain("plan mode");
+    }
+    expect(handler).not.toHaveBeenCalled();
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    // Read-only and planning tools still proceed to normal permission flow in plan mode
+    await middleware.wrapToolCall(makeReq("plan_read", "read_file"), handler);
+    await middleware.wrapToolCall(
+      makeReq("plan_todos", "write_todos"),
+      handler,
+    );
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(requestPermission).toHaveBeenCalledTimes(2);
+
+    handler.mockClear();
+    requestPermission.mockClear();
+
+    prompt.session.mode = "ask";
+    for (const blocked of [
+      "write_file",
+      "edit_file",
+      "execute",
+      "task",
+      "write_todos",
+    ]) {
+      const res = (await middleware.wrapToolCall(
+        makeReq(`ask_${blocked}`, blocked),
+        handler,
+      )) as { status: string; content: string };
+      expect(res.status).toBe("error");
+      expect(res.content).toContain("ask mode");
+    }
+    expect(handler).not.toHaveBeenCalled();
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    await middleware.wrapToolCall(makeReq("ask_read", "read_file"), handler);
+    await middleware.wrapToolCall(makeReq("ask_grep", "grep"), handler);
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks cached allow_always grants after switching into plan or ask mode", async () => {
+    const requestPermission = vi.fn().mockResolvedValue({
+      outcome: { outcome: "selected", optionId: "allow-always" },
+    });
+    const { middleware, request, prompt } = await setup(requestPermission);
+    const handler = vi.fn().mockResolvedValue(toolResult);
+
+    // Grant allow-always in default agent mode
+    prompt.session.mode = "agent";
+    await middleware.wrapToolCall(request("call_agent"), handler);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(prompt.session.permissionDecisions?.get("write_file")).toBe(
+      "allow_always",
+    );
+
+    // Switching to plan or ask mode must still refuse write_file despite cached allow_always
+    handler.mockClear();
+    for (const readOnlyMode of ["plan", "ask"]) {
+      prompt.session.mode = readOnlyMode;
+      const res = (await middleware.wrapToolCall(
+        request(`call_${readOnlyMode}`),
+        handler,
+      )) as { status: string };
+      expect(res.status).toBe("error");
+    }
+    expect(handler).not.toHaveBeenCalled();
+  });
 });
 
 describe("Terminal Integration", () => {
