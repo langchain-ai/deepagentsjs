@@ -10,6 +10,7 @@ import {
 } from "./fs.js";
 import type { FileData, BackendProtocolV2 } from "../backends/protocol.js";
 import { StateBackend } from "../backends/state.js";
+import { StoreBackend } from "../backends/store.js";
 import { EMPTY_CONTENT_WARNING } from "../backends/utils.js";
 import {
   SystemMessage,
@@ -18,6 +19,7 @@ import {
 } from "@langchain/core/messages";
 import { ToolMessage } from "langchain";
 import { Command, isCommand, getCurrentTaskInput } from "@langchain/langgraph";
+import { InMemoryStore } from "@langchain/langgraph-checkpoint";
 
 vi.mock("@langchain/langgraph", async (importOriginal) => {
   const actual = await importOriginal();
@@ -1103,6 +1105,46 @@ describe("createFilesystemMiddleware", () => {
       if (ToolMessage.isInstance(result)) {
         expect(result.content).toContain("Tool result too large");
         expect(result.content).toContain("could not be saved");
+        expect(result.content).not.toContain(largeContent);
+      }
+    });
+
+    it("should tell the model when a StoreBackend cannot save the evicted result", async () => {
+      const store = new InMemoryStore();
+      vi.spyOn(store, "put").mockRejectedValue(new Error("store unavailable"));
+      const backend = new StoreBackend({
+        state: { files: {}, messages: [] },
+        store,
+      } as any);
+
+      const middleware = createFilesystemMiddleware({
+        backend,
+        toolTokenLimitBeforeEvict: 100,
+      });
+
+      const largeContent = "z".repeat(100 * NUM_CHARS_PER_TOKEN + 1000);
+      const mockHandler = vi.fn().mockResolvedValue(
+        new ToolMessage({
+          content: largeContent,
+          tool_call_id: "abc",
+          name: "some_tool",
+        }),
+      );
+      const request = {
+        toolCall: { id: "abc", name: "some_tool" },
+        state: {},
+        config: {},
+      };
+
+      const result = await middleware.wrapToolCall!(
+        request as any,
+        mockHandler,
+      );
+
+      expect(ToolMessage.isInstance(result)).toBe(true);
+      if (ToolMessage.isInstance(result)) {
+        expect(result.content).toContain("could not be saved");
+        expect(result.content).toContain("store unavailable");
         expect(result.content).not.toContain(largeContent);
       }
     });

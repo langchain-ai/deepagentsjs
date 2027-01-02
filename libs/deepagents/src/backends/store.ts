@@ -620,7 +620,12 @@ export class StoreBackend implements BackendProtocolV2 {
     const store = this.getStore();
     const namespace = this.getNamespace();
 
-    const existing = await store.get(namespace, filePath);
+    let existing: Item | null;
+    try {
+      existing = await store.get(namespace, filePath);
+    } catch (e: any) {
+      return { error: `Error writing '${filePath}': ${e.message}` };
+    }
     const existingFileData = existing
       ? this.convertStoreItemToFileData(existing)
       : undefined;
@@ -632,7 +637,11 @@ export class StoreBackend implements BackendProtocolV2 {
       existingFileData,
     );
     const storeValue = this.convertFileDataToStoreValue(fileData);
-    await store.put(namespace, filePath, storeValue);
+    try {
+      await store.put(namespace, filePath, storeValue);
+    } catch (e: any) {
+      return { error: `Error writing '${filePath}': ${e.message}` };
+    }
     return { path: filePath, filesUpdate: null };
   }
 
@@ -690,13 +699,13 @@ export class StoreBackend implements BackendProtocolV2 {
     const store = this.getStore();
     const namespace = this.getNamespace();
 
-    // Get existing file
-    const item = await store.get(namespace, filePath);
-    if (!item) {
-      return { error: `Error: File '${filePath}' not found` };
-    }
-
     try {
+      // Get existing file
+      const item = await store.get(namespace, filePath);
+      if (!item) {
+        return { error: `Error: File '${filePath}' not found` };
+      }
+
       const fileData = this.convertStoreItemToFileData(item);
       const content = fileDataToString(fileData);
       const result = performStringReplacement(
