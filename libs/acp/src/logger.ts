@@ -78,24 +78,72 @@ export class Logger {
   }
 
   /**
-   * Initialize the file write stream
+   * Initialize the file write stream without following symbolic links and
+   * confining relative log paths to the current working directory.
    */
   private initFileStream(logFilePath: string): void {
+    let fd: number | null = null;
     try {
-      // Resolve the path
+      const isRelative = !path.isAbsolute(logFilePath);
+      const cwdRoot = isRelative ? fs.realpathSync(process.cwd()) : null;
       const resolvedPath = path.resolve(logFilePath);
-
-      // Ensure the directory exists
       const dir = path.dirname(resolvedPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+
+      if (cwdRoot !== null) {
+        this.assertNoEscapingAncestors(cwdRoot, dir);
       }
 
-      // Open file stream in append mode
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+
+      if (cwdRoot !== null) {
+        const realDir = fs.realpathSync(dir);
+        const rel = path.relative(cwdRoot, realDir);
+        if (
+          rel === ".." ||
+          rel.startsWith(`..${path.sep}`) ||
+          path.isAbsolute(rel)
+        ) {
+          throw new Error(
+            `Refusing to open relative log path outside working directory: ${logFilePath}`,
+          );
+        }
+      }
+
+      const existing = fs.lstatSync(resolvedPath, { throwIfNoEntry: false });
+      if (existing) {
+        if (existing.isSymbolicLink()) {
+          throw new Error(
+            `Refusing to open symbolic link as log file: ${logFilePath}`,
+          );
+        }
+        if (!existing.isFile()) {
+          throw new Error(
+            `Refusing to open non-regular file as log file: ${logFilePath}`,
+          );
+        }
+      }
+
+      const openFlags =
+        fs.constants.O_WRONLY |
+        fs.constants.O_APPEND |
+        fs.constants.O_CREAT |
+        (fs.constants.O_NOFOLLOW ?? 0);
+      fd = fs.openSync(resolvedPath, openFlags, 0o600);
+      if (!fs.fstatSync(fd).isFile()) {
+        throw new Error(
+          `Refusing to write logs to non-regular file: ${logFilePath}`,
+        );
+      }
+
+      // Open file stream using the pinned file descriptor
       this.fileStream = fs.createWriteStream(resolvedPath, {
-        flags: "a",
+        fd,
         encoding: "utf8",
+        autoClose: true,
       });
+      fd = null;
 
       // Write startup marker
       const startupMessage = `\n${"=".repeat(60)}\n${this.prefix} Started at ${new Date().toISOString()}\n${"=".repeat(60)}\n`;
@@ -107,8 +155,39 @@ export class Logger {
         this.fileStream = null;
       });
     } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close errors during cleanup
+        }
+      }
       console.error(`${this.prefix} Failed to initialize log file:`, err);
       this.fileStream = null;
+    }
+  }
+
+  /**
+   * Verify that the deepest existing ancestor of `targetDir` stays within
+   * `rootDir` before creating nested directories for a relative log path.
+   */
+  private assertNoEscapingAncestors(rootDir: string, targetDir: string): void {
+    let cursor = targetDir;
+    while (!fs.existsSync(cursor)) {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+    const realAncestor = fs.realpathSync(cursor);
+    const rel = path.relative(rootDir, realAncestor);
+    if (
+      rel === ".." ||
+      rel.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(rel)
+    ) {
+      throw new Error(
+        `Refusing to create log directory through symlink outside working directory: ${targetDir}`,
+      );
     }
   }
 
