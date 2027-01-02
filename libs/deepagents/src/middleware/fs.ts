@@ -288,6 +288,24 @@ function prepareReadWindow(
 }
 
 /**
+ * Move `cut` back one UTF-16 code unit when it would separate a surrogate
+ * pair, so the displayed slice never ends in an unpaired high surrogate.
+ */
+function backUpSurrogatePairCut(body: string, cut: number): number {
+  if (
+    cut > 0 &&
+    cut < body.length &&
+    body.charCodeAt(cut - 1) >= 0xd800 &&
+    body.charCodeAt(cut - 1) <= 0xdbff &&
+    body.charCodeAt(cut) >= 0xdc00 &&
+    body.charCodeAt(cut) <= 0xdfff
+  ) {
+    return cut - 1;
+  }
+  return cut;
+}
+
+/**
  * Assemble a read cut inside a single source line too long to fit.
  *
  * No offset reaches the remainder of such a line, so the header reports how
@@ -319,7 +337,10 @@ function midlineTruncatedRead(
     fields: fieldsFor(oversized),
     notices,
   }).length;
-  const shown = Math.max(0, Math.min(oversized, threshold - reserved));
+  const shown = backUpSurrogatePairCut(
+    body,
+    Math.max(0, Math.min(oversized, threshold - reserved)),
+  );
   return assembleRead(body.slice(0, shown), {
     fields: fieldsFor(shown),
     notices,
