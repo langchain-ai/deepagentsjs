@@ -276,7 +276,9 @@ describe("PatchToolCallsMiddleware", () => {
     expect(stateUpdate.messages[4]._getType()).toBe("tool");
     expect((stateUpdate.messages[4] as any).tool_call_id).toBe("123");
     expect((stateUpdate.messages[4] as any).name).toBe("get_events_for_days");
-    expect((stateUpdate.messages[4] as any).content).toContain("cancelled");
+    expect((stateUpdate.messages[4] as any).content).toContain(
+      "may or may not have run",
+    );
     expect(stateUpdate.messages[5]).toBe(inputMessages[3]);
 
     const updatedMessages = addMessages(inputMessages, stateUpdate.messages);
